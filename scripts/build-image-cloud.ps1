@@ -44,6 +44,7 @@ Copy-Item (Join-Path $repoRoot "apps\game-server\Dockerfile") (Join-Path $tempDi
 Copy-Item (Join-Path $repoRoot "apps\game-server\src") (Join-Path $tempDir "apps\game-server\src") -Recurse
 
 # Create POSIX-compatible zip (forward slashes for Linux CodeBuild)
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
 Get-ChildItem -Path $tempDir -Recurse -File | ForEach-Object {

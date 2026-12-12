@@ -264,11 +264,15 @@ export class IronGridAppStack extends cdk.Stack {
       allowAllOutbound: true,
     });
 
-    // Allow CloudFront VPC Origin private ENIs inside VPC -> Internal ALB port 80
+    // Allow ONLY Amazon CloudFront origin-facing managed prefix list -> Internal ALB port 80
+    // (AWS documented Option 1 for CloudFront VPC Origins; combined with X-Origin-Verify header lock)
+    const cloudFrontPrefixList = ec2.PrefixList.fromLookup(this, 'CloudFrontOriginPrefixList', {
+      prefixListName: 'com.amazonaws.global.cloudfront.origin-facing',
+    });
     albSg.addIngressRule(
-      ec2.Peer.ipv4(vpcCidr),
+      ec2.Peer.prefixList(cloudFrontPrefixList.prefixListId),
       ec2.Port.tcp(80),
-      'Allow CloudFront VPC Origin ENIs inside VPC'
+      'Allow CloudFront VPC Origin via AWS managed prefix list'
     );
     // Only allow Internal ALB -> ECS task port 8080
     ecsSg.addIngressRule(albSg, ec2.Port.tcp(8080), 'Allow traffic only from Internal ALB');
