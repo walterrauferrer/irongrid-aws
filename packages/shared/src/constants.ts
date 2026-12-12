@@ -102,8 +102,8 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     id: 'medium',
     label: 'Mediano',
     role: 'Blindaje inclinado equilibrado · Salva de 5 cohetes imprecisos [F]',
-    axisName: 'Panzer-Wurf E-45',
-    alliesName: 'T69-Calliope',
+    axisName: 'Panzer-Wurf',
+    alliesName: 'T64-Calliope',
     maxHp: 165,
     forwardSpeed: 13.2,
     reverseSpeed: 7.5,
@@ -129,8 +129,8 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     id: 'heavy',
     label: 'Pesado',
     role: 'Asalto blindado recto · Aguanta Medianos de frente · Alto daño, lento',
-    axisName: 'VK-45P Koloss',
-    alliesName: 'TOG-W Leviathan',
+    axisName: 'Koloss',
+    alliesName: 'Leviathan',
     maxHp: 265,
     forwardSpeed: 8.8,
     reverseSpeed: 5.0,
@@ -156,8 +156,8 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     id: 'td',
     label: 'Cazatanques',
     role: 'Sin torreta · Blindaje inclinado · Penetra Pesados de frente · Mínima caída',
-    axisName: 'StuG-X Viper',
-    alliesName: 'SU-85X Molot',
+    axisName: 'Viper',
+    alliesName: 'Molot',
     maxHp: 145,
     forwardSpeed: 11.8,
     reverseSpeed: 6.8,
@@ -310,8 +310,9 @@ export const BARREL_PITCH_SPEED = 1.65;
 export const SHELL_CRIT_MULTIPLIER = 1.35;
 export const SHELL_MAX_TTL = 4.8;
 
-export const MODULE_AUTO_REPAIR_SECONDS = 7.5;
-export const REPAIR_KIT_COOLDOWN_SECONDS = 20;
+export const MODULE_AUTO_REPAIR_SECONDS = 8.0;
+export const TRACKS_BROKEN_REPAIR_SECONDS = 5.5;
+export const REPAIR_KIT_COOLDOWN_SECONDS = 18;
 
 export const COUNTDOWN_SECONDS = 8;
 export const RESPAWN_SECONDS = 5;

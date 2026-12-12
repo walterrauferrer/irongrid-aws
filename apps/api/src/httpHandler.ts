@@ -7,6 +7,10 @@ const TABLE_NAME = process.env.TABLE_NAME || '';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
 
+const VALID_MODES = new Set(['all', 'elimination', 'capture']);
+const VALID_CLASSES = new Set(['all', 'light', 'medium', 'heavy', 'td']);
+const VALID_SORTS = new Set(['damage', 'kills', 'winRate', 'flags', 'bounces', 'matches']);
+
 function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
   return {
     statusCode,
@@ -18,9 +22,53 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
   };
 }
 
+interface RawRow {
+  playerId: string;
+  callsign: string;
+  wins: number;
+  matches: number;
+  winRate: number;
+  kills: number;
+  deaths: number;
+  kdRatio: number;
+  damageDealt: number;
+  avgDamage: number;
+  damageBlocked: number;
+  bounces: number;
+  flagsCaptured: number;
+}
+
+function mapItemToRow(item: Record<string, unknown>): RawRow {
+  const matches = Math.max(0, Number(item.matches || 0));
+  const wins = Number(item.wins || 0);
+  const kills = Number(item.kills || 0);
+  const deaths = Number(item.deaths || 0);
+  const damageDealt = Number(item.damageDealt || 0);
+  const damageBlocked = Number(item.damageBlocked || 0);
+  const bounces = Number(item.bounces || 0);
+  const flagsCaptured = Number(item.flagsCaptured || 0);
+
+  return {
+    playerId: String(item.playerId || String(item.PK || '').replace(/^PLAYER#/, '')),
+    callsign: String(item.callsign || 'Comandante'),
+    wins,
+    matches,
+    winRate: matches > 0 ? Math.round((wins / matches) * 1000) / 10 : 0,
+    kills,
+    deaths,
+    kdRatio: deaths > 0 ? Math.round((kills / deaths) * 100) / 100 : kills,
+    damageDealt,
+    avgDamage: matches > 0 ? Math.round(damageDealt / matches) : 0,
+    damageBlocked,
+    bounces,
+    flagsCaptured,
+  };
+}
+
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const path = event.rawPath || '/';
   const method = event.requestContext.http.method;
+  const qs = event.queryStringParameters || {};
 
   if (method === 'GET' && path.endsWith('/health')) {
     return json(200, {
@@ -32,28 +80,71 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   }
 
   if (method === 'GET' && path.endsWith('/leaderboard')) {
+    const mode = VALID_MODES.has(qs.mode || '') ? String(qs.mode) : 'all';
+    const tankClass = VALID_CLASSES.has(qs.tankClass || '') ? String(qs.tankClass) : 'all';
+    const sort = VALID_SORTS.has(qs.sort || '') ? String(qs.sort) : 'damage';
+
+    const gsiPk = `LB#${mode}#${tankClass}`;
     const res = await ddb.send(
       new QueryCommand({
         TableName: TABLE_NAME,
         IndexName: 'GSI1',
         KeyConditionExpression: 'GSI1PK = :pk',
-        ExpressionAttributeValues: { ':pk': 'LEADERBOARD' },
-        Limit: 50,
+        ExpressionAttributeValues: { ':pk': gsiPk },
+        Limit: 100,
       })
     );
 
-    const items = (res.Items || [])
-      .map((item) => ({
-        callsign: String(item.callsign || 'Piloto'),
-        wins: Number(item.wins || 0),
-        kills: Number(item.kills || 0),
-        deaths: Number(item.deaths || 0),
-        matches: Number(item.matches || 0),
-      }))
-      .sort((a, b) => b.wins - a.wins || b.kills - a.kills)
-      .slice(0, 20);
+    const byPlayer = new Map<string, RawRow>();
+    for (const item of res.Items || []) {
+      const row = mapItemToRow(item);
+      byPlayer.set(row.playerId || row.callsign, row);
+    }
 
-    return json(200, { items });
+    // Backwards-compatible merge for pre-v2 legacy players when querying overall all/all
+    if (mode === 'all' && tankClass === 'all') {
+      const legacy = await ddb.send(
+        new QueryCommand({
+          TableName: TABLE_NAME,
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'GSI1PK = :pk',
+          ExpressionAttributeValues: { ':pk': 'LEADERBOARD' },
+          Limit: 50,
+        })
+      );
+      for (const item of legacy.Items || []) {
+        const row = mapItemToRow(item);
+        const key = row.playerId || row.callsign;
+        if (!byPlayer.has(key)) {
+          byPlayer.set(key, row);
+        }
+      }
+    }
+
+    const items = [...byPlayer.values()].sort((a, b) => {
+      switch (sort) {
+        case 'kills':
+          return b.kills - a.kills || b.damageDealt - a.damageDealt;
+        case 'winRate':
+          return b.winRate - a.winRate || b.wins - a.wins || b.damageDealt - a.damageDealt;
+        case 'flags':
+          return b.flagsCaptured - a.flagsCaptured || b.wins - a.wins;
+        case 'bounces':
+          return b.bounces - a.bounces || b.damageBlocked - a.damageBlocked;
+        case 'matches':
+          return b.matches - a.matches || b.wins - a.wins;
+        case 'damage':
+        default:
+          return b.damageDealt - a.damageDealt || b.kills - a.kills;
+      }
+    });
+
+    return json(200, {
+      mode,
+      tankClass,
+      sort,
+      items: items.slice(0, 30),
+    });
   }
 
   if (method === 'GET' && path.endsWith('/analytics')) {
@@ -70,6 +161,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       region: REGION,
       totalMatches,
       totalKills: Number(m.totalKills || 0),
+      totalDamage: Number(m.totalDamage || 0),
+      totalBounces: Number(m.totalBounces || 0),
+      totalFlagsCaptured: Number(m.totalFlagsCaptured || 0),
       alliesWins: Number(m.alliesWins || m.blueWins || 0),
       axisWins: Number(m.axisWins || m.orangeWins || 0),
       avgDurationSeconds: totalMatches > 0 ? Math.round(totalDurationSeconds / totalMatches) : 0,
@@ -96,14 +190,22 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       })
     );
 
+    const item = res.Item || {};
+    const matches = Number(item.matches || 0);
+    const wins = Number(item.wins || 0);
     return json(200, {
       playerId: sub,
       email: claims?.email || '',
-      callsign: res.Item?.callsign || claims?.preferred_username || 'Piloto',
-      wins: Number(res.Item?.wins || 0),
-      kills: Number(res.Item?.kills || 0),
-      deaths: Number(res.Item?.deaths || 0),
-      matches: Number(res.Item?.matches || 0),
+      callsign: item.callsign || claims?.preferred_username || 'Comandante',
+      wins,
+      matches,
+      winRate: matches > 0 ? Math.round((wins / matches) * 1000) / 10 : 0,
+      kills: Number(item.kills || 0),
+      deaths: Number(item.deaths || 0),
+      damageDealt: Number(item.damageDealt || 0),
+      damageBlocked: Number(item.damageBlocked || 0),
+      bounces: Number(item.bounces || 0),
+      flagsCaptured: Number(item.flagsCaptured || 0),
     });
   }
 

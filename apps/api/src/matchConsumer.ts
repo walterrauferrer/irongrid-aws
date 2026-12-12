@@ -21,7 +21,9 @@ interface MatchCompletedDetail {
     kills: number;
     deaths: number;
     damageDealt: number;
+    damageBlocked?: number;
     bounces: number;
+    flagsCaptured?: number;
     isBot: boolean;
   }>;
 }
@@ -37,7 +39,11 @@ export async function handler(
   event: EventBridgeEvent<'MatchCompleted', MatchCompletedDetail>
 ): Promise<void> {
   const detail = event.detail;
-  const totalKills = (detail.players || []).reduce((acc, p) => acc + (p.kills || 0), 0);
+  const players = detail.players || [];
+  const totalKills = players.reduce((acc, p) => acc + (p.kills || 0), 0);
+  const totalDamage = players.reduce((acc, p) => acc + (p.damageDealt || 0), 0);
+  const totalBounces = players.reduce((acc, p) => acc + (p.bounces || 0), 0);
+  const totalFlagsCaptured = players.reduce((acc, p) => acc + (p.flagsCaptured || 0), 0);
   const alliesWin = detail.winner === 'allies' ? 1 : 0;
   const axisWin = detail.winner === 'axis' ? 1 : 0;
 
@@ -46,11 +52,14 @@ export async function handler(
       TableName: TABLE_NAME,
       Key: { PK: 'METRICS#GLOBAL', SK: 'SUMMARY' },
       UpdateExpression:
-        'SET updatedAt = :now ADD totalMatches :m, totalKills :k, totalDurationSeconds :d, alliesWins :aw, axisWins :xw',
+        'SET updatedAt = :now ADD totalMatches :m, totalKills :k, totalDamage :dmg, totalBounces :bnc, totalFlagsCaptured :flg, totalDurationSeconds :d, alliesWins :aw, axisWins :xw',
       ExpressionAttributeValues: {
         ':now': new Date().toISOString(),
         ':m': 1,
         ':k': totalKills,
+        ':dmg': totalDamage,
+        ':bnc': totalBounces,
+        ':flg': totalFlagsCaptured,
         ':d': Number(detail.durationSeconds || 0),
         ':aw': alliesWin,
         ':xw': axisWin,
@@ -69,4 +78,15 @@ export async function handler(
       })
     );
   }
+
+  console.log(
+    JSON.stringify({
+      event: 'match_telemetry_processed',
+      roomId: detail.roomId,
+      gameType: detail.gameType,
+      totalKills,
+      totalDamage,
+      totalFlagsCaptured,
+    })
+  );
 }

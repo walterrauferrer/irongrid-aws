@@ -3,7 +3,18 @@ import http from 'node:http';
 import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
-import type { ClientMessage, ServerMessage } from '@irongrid/shared';
+import type {
+  ClientMessage,
+  LeaderboardClassFilter,
+  LeaderboardModeFilter,
+  LeaderboardSortBy,
+  ServerMessage,
+} from '@irongrid/shared';
+import {
+  loadLocalStats,
+  queryLocalAnalytics,
+  queryLocalLeaderboard,
+} from './awsReporter.js';
 import {
   getBalanceConfig,
   isAdminEmail,
@@ -62,6 +73,28 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ rooms: roomManager.listRooms() }));
+    return;
+  }
+
+  if (url.pathname === '/leaderboard') {
+    const mode = (url.searchParams.get('mode') || 'all') as LeaderboardModeFilter;
+    const tankClass = (url.searchParams.get('tankClass') || 'all') as LeaderboardClassFilter;
+    const sort = (url.searchParams.get('sort') || 'damage') as LeaderboardSortBy;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        mode,
+        tankClass,
+        sort,
+        items: queryLocalLeaderboard(mode, tankClass, sort),
+      })
+    );
+    return;
+  }
+
+  if (url.pathname === '/analytics') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(queryLocalAnalytics()));
     return;
   }
 
@@ -283,10 +316,15 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
   });
 });
 
-void loadBalanceConfig().finally(() => {
+void Promise.all([loadBalanceConfig(), loadLocalStats()]).finally(() => {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `[irongrid-game-server] Listening on :${PORT} (auth=${jwtVerifier ? 'cognito' : 'dev-local'})`
+      JSON.stringify({
+        event: 'server_started',
+        port: PORT,
+        auth: jwtVerifier ? 'cognito' : 'dev-local',
+        region: process.env.AWS_REGION || 'local',
+      })
     );
   });
 });

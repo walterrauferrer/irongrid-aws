@@ -7,6 +7,7 @@ import * as apigwv2Integrations from 'aws-cdk-lib/aws-apigatewayv2-integrations'
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -21,6 +22,9 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as snsSubs from 'aws-cdk-lib/aws-sns-subscriptions';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
 import { NagSuppressions } from 'cdk-nag';
 
@@ -169,13 +173,27 @@ export class IronGridAppStack extends cdk.Stack {
     table.grantWriteData(matchConsumer);
     telemetryBucket.grantPut(matchConsumer);
 
+    const matchEventsDlq = new sqs.Queue(this, 'MatchEventsDlq', {
+      queueName: 'irongrid-match-events-dlq',
+      encryption: sqs.QueueEncryption.SQS_MANAGED,
+      enforceSSL: true,
+      retentionPeriod: cdk.Duration.days(14),
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+
     new events.Rule(this, 'MatchCompletedRule', {
       eventBus,
       eventPattern: {
         source: ['irongrid.game-server'],
         detailType: ['MatchCompleted'],
       },
-      targets: [new targets.LambdaFunction(matchConsumer)],
+      targets: [
+        new targets.LambdaFunction(matchConsumer, {
+          deadLetterQueue: matchEventsDlq,
+          retryAttempts: 3,
+          maxEventAge: cdk.Duration.hours(2),
+        }),
+      ],
     });
 
     const httpApi = new apigwv2.HttpApi(this, 'IronGridHttpApi', {
@@ -458,21 +476,117 @@ export class IronGridAppStack extends cdk.Stack {
     });
 
     // =========================================================================
-    // 6. Observability Alarms (CloudWatch)
+    // 6. Production Observability: SNS Alerts, CloudWatch Alarms & Dashboard
     // =========================================================================
-    new cloudwatch.Alarm(this, 'GameServerHighCpuAlarm', {
+    const alertsTopic = new sns.Topic(this, 'IronGridAlertsTopic', {
+      topicName: 'irongrid-ops-alerts',
+      displayName: 'IronGrid AWS Operations Alerts',
+      enforceSSL: true,
+    });
+    alertsTopic.addSubscription(new snsSubs.EmailSubscription('walterrauferrer@gmail.com'));
+    const snsAction = new cwActions.SnsAction(alertsTopic);
+
+    const highCpuAlarm = new cloudwatch.Alarm(this, 'GameServerHighCpuAlarm', {
       metric: fargateService.metricCpuUtilization({ period: cdk.Duration.minutes(1) }),
       threshold: 85,
       evaluationPeriods: 3,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       alarmDescription: 'ECS Fargate Game Server CPU > 85% for 3 minutes',
     });
+    highCpuAlarm.addAlarmAction(snsAction);
 
-    new cloudwatch.Alarm(this, 'ApiErrorsAlarm', {
+    const unhealthyHostAlarm = new cloudwatch.Alarm(this, 'GameServerUnhealthyHostAlarm', {
+      metric: targetGroup.metrics.unhealthyHostCount({ period: cdk.Duration.minutes(1) }),
+      threshold: 1,
+      evaluationPeriods: 2,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Internal ALB detected >= 1 unhealthy ECS game-server task',
+    });
+    unhealthyHostAlarm.addAlarmAction(snsAction);
+
+    const alb5xxAlarm = new cloudwatch.Alarm(this, 'InternalAlb5xxAlarm', {
+      metric: internalAlb.metrics.httpCodeElb(elbv2.HttpCodeElb.ELB_5XX_COUNT, {
+        period: cdk.Duration.minutes(5),
+      }),
+      threshold: 5,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Internal ALB returned >= 5 5XX errors in 5 minutes',
+    });
+    alb5xxAlarm.addAlarmAction(snsAction);
+
+    const apiErrorsAlarm = new cloudwatch.Alarm(this, 'ApiErrorsAlarm', {
       metric: apiHandler.metricErrors({ period: cdk.Duration.minutes(5) }),
       threshold: 5,
       evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       alarmDescription: 'Serverless API Lambda returned >= 5 errors in 5 minutes',
     });
+    apiErrorsAlarm.addAlarmAction(snsAction);
+
+    const consumerErrorsAlarm = new cloudwatch.Alarm(this, 'MatchConsumerErrorsAlarm', {
+      metric: matchConsumer.metricErrors({ period: cdk.Duration.minutes(5) }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'MatchConsumer Lambda failed (event routed to SQS DLQ after retries)',
+    });
+    consumerErrorsAlarm.addAlarmAction(snsAction);
+
+    const opsDashboard = new cloudwatch.Dashboard(this, 'IronGridOpsDashboard', {
+      dashboardName: 'IronGrid-Production-Dashboard',
+    });
+    opsDashboard.addWidgets(
+      new cloudwatch.GraphWidget({
+        title: 'ECS Fargate ARM64 — CPU & Memory (%)',
+        width: 12,
+        left: [
+          fargateService.metricCpuUtilization({ label: 'CPU %', period: cdk.Duration.minutes(1) }),
+          fargateService.metricMemoryUtilization({ label: 'Memory %', period: cdk.Duration.minutes(1) }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Internal ALB — Requests, Healthy Hosts & 5XX',
+        width: 12,
+        left: [
+          internalAlb.metrics.requestCount({ label: 'Requests', period: cdk.Duration.minutes(1) }),
+          internalAlb.metrics.httpCodeElb(elbv2.HttpCodeElb.ELB_5XX_COUNT, {
+            label: 'ALB 5XX',
+            period: cdk.Duration.minutes(1),
+          }),
+        ],
+        right: [
+          targetGroup.metrics.healthyHostCount({ label: 'Healthy Tasks', period: cdk.Duration.minutes(1) }),
+          targetGroup.metrics.unhealthyHostCount({ label: 'Unhealthy Tasks', period: cdk.Duration.minutes(1) }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Serverless Lambdas (API & MatchConsumer)',
+        width: 12,
+        left: [
+          apiHandler.metricInvocations({ label: 'API Invocations', period: cdk.Duration.minutes(5) }),
+          matchConsumer.metricInvocations({ label: 'MatchConsumer Invocations', period: cdk.Duration.minutes(5) }),
+        ],
+        right: [
+          apiHandler.metricErrors({ label: 'API Errors', period: cdk.Duration.minutes(5) }),
+          matchConsumer.metricErrors({ label: 'Consumer Errors', period: cdk.Duration.minutes(5) }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'DynamoDB On-Demand & Event DLQ',
+        width: 12,
+        left: [
+          table.metricConsumedReadCapacityUnits({ label: 'DDB Read Units', period: cdk.Duration.minutes(5) }),
+          table.metricConsumedWriteCapacityUnits({ label: 'DDB Write Units', period: cdk.Duration.minutes(5) }),
+        ],
+        right: [
+          matchEventsDlq.metricApproximateNumberOfMessagesVisible({
+            label: 'DLQ Messages',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+      })
+    );
 
     // =========================================================================
     // 7. Documented cdk-nag Suppressions (Transparent FinOps / Hackathon Trade-offs)
@@ -543,6 +657,14 @@ export class IronGridAppStack extends cdk.Stack {
         reason: 'CDK BucketDeployment and DynamoDB GSI grants require scoped resource wildcards on bucket keys and table indexes.',
       },
       {
+        id: 'AwsSolutions-SNS2',
+        reason: 'KMS CMK encryption on operational alert SNS topic omitted during hackathon to avoid USD 1/mo KMS key cost; SSL in-transit enforced.',
+      },
+      {
+        id: 'AwsSolutions-SQS3',
+        reason: 'MatchEventsDlq is itself the Dead-Letter Queue for failed EventBridge match telemetry deliveries.',
+      },
+      {
         id: 'AwsSolutions-L1',
         reason: 'CDK BucketDeployment custom resource Lambda runtime is managed internally by aws-cdk-lib.',
       },
@@ -560,5 +682,7 @@ export class IronGridAppStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
     new cdk.CfnOutput(this, 'TableName', { value: table.tableName });
     new cdk.CfnOutput(this, 'DistributionId', { value: distribution.distributionId });
+    new cdk.CfnOutput(this, 'AlertsTopicArn', { value: alertsTopic.topicArn });
+    new cdk.CfnOutput(this, 'DashboardName', { value: opsDashboard.dashboardName });
   }
 }

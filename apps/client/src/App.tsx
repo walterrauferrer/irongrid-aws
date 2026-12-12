@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MAPS,
   SUPER_ADMIN_EMAIL,
@@ -10,6 +10,10 @@ import {
   type GameBalanceConfig,
   type GameType,
   type HitEvent,
+  type LeaderboardClassFilter,
+  type LeaderboardModeFilter,
+  type LeaderboardRow,
+  type LeaderboardSortBy,
   type MapId,
   type MatchSummary,
   type ModuleName,
@@ -34,16 +38,24 @@ import {
   type AuthSession,
   type RuntimeConfig,
 } from './auth';
+import { LeaderboardPanel } from './LeaderboardPanel';
+import { TankDamageDiagram } from './TankDamageDiagram';
+import { TankGaragePreview } from './TankGaragePreview';
 import { GameWsClient } from './game/wsClient';
 import { SoundEngine } from './game/soundEngine';
 import { TankScene, type ReticleTelemetry } from './game/TankScene';
 
-interface LeaderboardRow {
-  callsign: string;
-  wins: number;
-  kills: number;
-  deaths: number;
-  matches: number;
+interface AnalyticsData {
+  region: string;
+  totalMatches: number;
+  totalKills: number;
+  totalDamage: number;
+  totalBounces: number;
+  totalFlagsCaptured: number;
+  alliesWins: number;
+  axisWins: number;
+  avgDurationSeconds: number;
+  estimatedCostPerHourUsd: number;
 }
 
 interface CombatFeedItem {
@@ -75,6 +87,13 @@ function teamColor(team: Team): string {
   return team === 'allies' ? '#a3e635' : '#f87171';
 }
 
+function penColor(status: ReticleTelemetry['aimPenStatus'], reloaded: boolean): string {
+  if (status === 'pen') return '#4ade80';
+  if (status === 'risk') return '#facc15';
+  if (status === 'bounce') return '#ef4444';
+  return reloaded ? '#4ade80' : '#f59e0b';
+}
+
 export function App(): React.ReactElement {
   const [config, setConfig] = useState<RuntimeConfig | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -87,7 +106,10 @@ export function App(): React.ReactElement {
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Lobby & Match state
+  // Lobby & Hangar state
+  const [lobbyTab, setLobbyTab] = useState<'garage' | 'leaderboard' | 'analytics'>('garage');
+  const [previewTeam, setPreviewTeam] = useState<Team>('axis');
+  const [previewClass, setPreviewClass] = useState<TankClass>('medium');
   const [wsConnected, setWsConnected] = useState(false);
   const [playerId, setPlayerId] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
@@ -118,6 +140,11 @@ export function App(): React.ReactElement {
     sniperMode: false,
     pointerLocked: false,
     cameraYaw: Math.PI,
+    speedKmh: 0,
+    aimPenStatus: 'none',
+    aimDistanceM: 0,
+    aimTargetName: '',
+    aimTargetClass: '',
   });
   const [hud, setHud] = useState({
     status: 'waiting' as RoomStatus,
@@ -139,12 +166,21 @@ export function App(): React.ReactElement {
     respawn: 0,
     bounces: 0,
     damageDealt: 0,
+    damageBlocked: 0,
+    flagsCaptured: 0,
     flags: [] as FlagState[],
     tanks: [] as TankState[],
   });
   const [combatFeed, setCombatFeed] = useState<CombatFeedItem[]>([]);
   const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
+
+  // Leaderboard & Analytics state
+  const [lbMode, setLbMode] = useState<LeaderboardModeFilter>('all');
+  const [lbClass, setLbClass] = useState<LeaderboardClassFilter>('all');
+  const [lbSort, setLbSort] = useState<LeaderboardSortBy>('damage');
+  const [lbLoading, setLbLoading] = useState(false);
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [wsError, setWsError] = useState('');
 
   const wsRef = useRef<GameWsClient | null>(null);
@@ -163,6 +199,10 @@ export function App(): React.ReactElement {
   }, [playerId]);
 
   useEffect(() => {
+    sceneRef.current?.setBalanceConfig(balanceConfig);
+  }, [balanceConfig]);
+
+  useEffect(() => {
     void (async () => {
       const cfg = await loadRuntimeConfig();
       setConfig(cfg);
@@ -170,6 +210,42 @@ export function App(): React.ReactElement {
       if (restored) setSession(restored);
     })();
   }, []);
+
+  const fetchLeaderboard = useCallback(
+    async (m = lbMode, c = lbClass, s = lbSort): Promise<void> => {
+      setLbLoading(true);
+      try {
+        const res = await fetch(
+          `/api/leaderboard?mode=${encodeURIComponent(m)}&tankClass=${encodeURIComponent(c)}&sort=${encodeURIComponent(s)}`
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { items?: LeaderboardRow[] };
+          if (Array.isArray(data.items)) setLeaderboard(data.items);
+        }
+      } catch {
+        // Optional in offline mode
+      } finally {
+        setLbLoading(false);
+      }
+    },
+    [lbMode, lbClass, lbSort]
+  );
+
+  const fetchAnalytics = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/analytics');
+      if (res.ok) {
+        setAnalytics((await res.json()) as AnalyticsData);
+      }
+    } catch {
+      // Optional
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    void fetchLeaderboard(lbMode, lbClass, lbSort);
+  }, [session, lbMode, lbClass, lbSort, fetchLeaderboard]);
 
   const selectTankClass = (tankClass: TankClass): void => {
     wsRef.current?.send({ type: 'select_class', tankClass });
@@ -183,9 +259,7 @@ export function App(): React.ReactElement {
         soundRef.current!.setMuted(next);
         setMuted(next);
       }
-      // Quick class selection via keys 1-4 during waiting, countdown, or respawn!
-      const canSelect =
-        hud.status === 'waiting' || hud.status === 'countdown' || !hud.alive;
+      const canSelect = hud.status === 'waiting' || hud.status === 'countdown' || !hud.alive;
       if (canSelect) {
         if (e.code === 'Digit1') selectTankClass('light');
         if (e.code === 'Digit2') selectTankClass('medium');
@@ -197,11 +271,9 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeRoom, hud.status, hud.alive]);
 
-  // Sync TankScene interactive mode (Pointer Lock) strictly to alive & playing & no modal!
   useEffect(() => {
     if (!activeRoom || !sceneRef.current) return;
-    const playableNow =
-      hud.status === 'playing' && hud.alive && !matchSummary && !adminOpen;
+    const playableNow = hud.status === 'playing' && hud.alive && !matchSummary && !adminOpen;
     sceneRef.current.setInteractiveMode(playableNow);
   }, [activeRoom, hud.status, hud.alive, matchSummary, adminOpen]);
 
@@ -210,24 +282,12 @@ export function App(): React.ReactElement {
     setCombatFeed((prev) => [...prev.slice(-3), { id, text, color }]);
     window.setTimeout(() => {
       setCombatFeed((prev) => prev.filter((item) => item.id !== id));
-    }, 3200);
-  };
-
-  const fetchLeaderboard = async (): Promise<void> => {
-    try {
-      const res = await fetch('/api/leaderboard');
-      if (res.ok) {
-        const data = (await res.json()) as { items?: LeaderboardRow[] };
-        if (Array.isArray(data.items)) setLeaderboard(data.items);
-      }
-    } catch {
-      // Optional in local dev
-    }
+    }, 3400);
   };
 
   useEffect(() => {
     if (!session) return;
-    void fetchLeaderboard();
+    void fetchAnalytics();
 
     const client = new GameWsClient(
       (msg: ServerMessage) => {
@@ -261,6 +321,8 @@ export function App(): React.ReactElement {
               mapId: msg.mapId,
               team: msg.team,
             });
+            // Pre-select the garage tank class automatically when joining!
+            wsRef.current?.send({ type: 'select_class', tankClass: previewClass });
             break;
           case 'state': {
             sceneRef.current?.applyServerState(msg.tanks, msg.projectiles, msg.flags, msg.events);
@@ -286,21 +348,23 @@ export function App(): React.ReactElement {
               respawn: me?.respawnRemaining ?? 0,
               bounces: me?.bounces ?? 0,
               damageDealt: me?.damageDealt ?? 0,
+              damageBlocked: me?.damageBlocked ?? 0,
+              flagsCaptured: me?.flagsCaptured ?? 0,
               flags: msg.flags,
               tanks: msg.tanks,
             });
 
             for (const ev of msg.events as HitEvent[]) {
               if (ev.kind !== 'tank') continue;
-              const modText = ev.damagedModule ? ` · ${MODULE_LABELS[ev.damagedModule]} dañado` : '';
+              const modText = ev.damagedModule ? ` · ${MODULE_LABELS[ev.damagedModule]} roto` : '';
               const projLabel = ev.projectileKind === 'rocket' ? '🚀 Cohete: ' : '';
               if (ev.attackerId === myId) {
                 if (ev.outcome === 'ricochet') {
                   pushCombatFeed('⚡ ¡REBOTADO! (Blindaje inclinado)', '#7dd3fc');
                 } else if (ev.outcome === 'non_pen') {
-                  pushCombatFeed('🛡️ ¡SIN PENETRACIÓN! (Probá flanquear o usar Cazatanques)', '#cbd5e1');
+                  pushCombatFeed('🛡️ ¡SIN PENETRACIÓN! (Flanqueá o usá Cazatanques)', '#cbd5e1');
                 } else if (ev.outcome === 'absorbed') {
-                  pushCombatFeed('⚙️ ¡ABSORBIDO POR ORUGAS! (Orugas rotas)', '#facc15');
+                  pushCombatFeed('⚙️ ¡ORUGA ENEMIGA DESTRUIDA! (Inmovilizado)', '#facc15');
                 } else if (ev.destroyed) {
                   pushCombatFeed(`🔥 ${projLabel}¡TANQUE DESTRUIDO! (-${ev.damage} HP)`, '#ef4444');
                 } else if (ev.outcome === 'critical') {
@@ -314,10 +378,10 @@ export function App(): React.ReactElement {
                 } else if (ev.outcome === 'non_pen') {
                   pushCombatFeed('🛡️ ¡TU BLINDAJE RESISTIÓ EL IMPACTO!', '#38bdf8');
                 } else if (ev.outcome === 'absorbed') {
-                  pushCombatFeed('⚙️ ¡ORUGAS ABSORBIERON EL TIRO! (Tecla R)', '#f59e0b');
+                  pushCombatFeed('⛔ ¡ORUGAS ROTAS! INMOVILIZADO — PULSÁ [R]', '#ef4444');
                 } else if (ev.damagedModule) {
                   pushCombatFeed(
-                    `⚠️ ¡${MODULE_LABELS[ev.damagedModule].toUpperCase()} DAÑADO! (Tecla R)`,
+                    `⚠️ ¡${MODULE_LABELS[ev.damagedModule].toUpperCase()} AVERIADO! (Tecla R)`,
                     '#f87171'
                   );
                 }
@@ -328,6 +392,7 @@ export function App(): React.ReactElement {
           case 'match_ended':
             setMatchSummary(msg.summary);
             void fetchLeaderboard();
+            void fetchAnalytics();
             break;
           case 'pong':
             setPingMs(Math.round(performance.now() - msg.clientTime));
@@ -347,7 +412,7 @@ export function App(): React.ReactElement {
       client.disconnect();
       wsRef.current = null;
     };
-  }, [session]);
+  }, [session, fetchLeaderboard, fetchAnalytics]);
 
   useEffect(() => {
     if (!activeRoom || !canvasHostRef.current || !playerId) return;
@@ -357,7 +422,8 @@ export function App(): React.ReactElement {
       activeRoom.mapId,
       soundRef.current!,
       (input) => wsRef.current?.send({ type: 'input', input }),
-      (tel) => setReticle(tel)
+      (tel) => setReticle(tel),
+      balanceConfig
     );
     sceneRef.current = scene;
     return () => {
@@ -441,8 +507,8 @@ export function App(): React.ReactElement {
               onClick={() => selectTankClass(cid)}
               style={{
                 ...styles.classCard,
-                borderColor: isSelected ? teamColor(team) : '#334155',
-                background: isSelected ? 'rgba(30, 58, 138, 0.32)' : 'rgba(15, 23, 42, 0.9)',
+                borderColor: isSelected ? '#f59e0b' : '#334155',
+                background: isSelected ? 'rgba(245, 158, 11, 0.16)' : 'rgba(15, 23, 42, 0.92)',
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -450,12 +516,10 @@ export function App(): React.ReactElement {
                   [{idx + 1}] {spec.label.toUpperCase()}
                 </span>
                 {isSelected && (
-                  <span style={{ fontSize: 10, color: teamColor(team), fontWeight: 800 }}>
-                    SELECCIONADO
-                  </span>
+                  <span style={{ fontSize: 10, color: '#facc15', fontWeight: 800 }}>✓ LISTO</span>
                 )}
               </div>
-              <div style={{ fontSize: 16, fontWeight: 800, color: '#f8fafc', margin: '4px 0 6px' }}>
+              <div style={{ fontSize: 17, fontWeight: 800, color: '#f8fafc', margin: '4px 0 6px' }}>
                 {unitName}
               </div>
               <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.4, marginBottom: 8 }}>
@@ -466,12 +530,12 @@ export function App(): React.ReactElement {
                 <span>Daño: <strong>{spec.shellDamage}</strong></span>
                 <span>Pen: <strong>{spec.penetrationMm}mm</strong></span>
                 <span>Blind.: <strong>{spec.armorFrontMm}mm</strong></span>
-                <span>Vel: <strong>{spec.forwardSpeed}</strong></span>
+                <span>Vel: <strong>{Math.round(spec.forwardSpeed * 3.1)} km/h</strong></span>
                 <span>Rec: <strong>{spec.reloadSeconds}s</strong></span>
               </div>
               {spec.hasRockets && (
                 <div style={{ marginTop: 6, fontSize: 11, color: '#fb923c', fontWeight: 700 }}>
-                  🚀 Especial: Salva de 5 Cohetes [F / Click Der.]
+                  🚀 Salva de 5 Cohetes [F / Click Der.]
                 </div>
               )}
               {!spec.hasTurret && (
@@ -492,21 +556,28 @@ export function App(): React.ReactElement {
 
   const isCognito = Boolean(config.userPoolId && config.userPoolClientId);
 
-  // 1. Auth screen
+  // =========================================================================
+  // 1. AUTH SCREEN (WoTB Military Command Login)
+  // =========================================================================
   if (!session) {
     return (
       <div style={styles.page}>
         <div style={styles.authCard}>
-          <div style={styles.brandBadge}>WUNDERWAFFE · AWS RETO 4</div>
-          <h1 style={{ margin: '8px 0 4px', fontSize: 32, letterSpacing: 1 }}>IRONGRID 3D</h1>
-          <p style={{ margin: '0 0 20px', color: '#94a3b8', fontSize: 14 }}>
-            Duelo de bandos 3D online ·{' '}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={styles.brandBadge}>WUNDERWAFFE · BLITZ 3D</span>
+            <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>AWS US-EAST-2</span>
+          </div>
+          <h1 style={{ margin: '10px 0 4px', fontSize: 34, letterSpacing: 1.5, fontWeight: 900 }}>
+            IRON<span style={{ color: '#f59e0b' }}>GRID</span>
+          </h1>
+          <p style={{ margin: '0 0 18px', color: '#94a3b8', fontSize: 13 }}>
+            Combate táctico de tanques 3D online ·{' '}
             <strong style={{ color: isCognito ? '#38bdf8' : '#34d399' }}>
               {isCognito ? 'Amazon Cognito' : 'Modo Local Dev'}
             </strong>
           </p>
 
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 16 }}>
             <button
               type="button"
               onClick={() => setAuthTab('login')}
@@ -519,7 +590,7 @@ export function App(): React.ReactElement {
               onClick={() => setAuthTab('signup')}
               style={authTab === 'signup' ? styles.tabActive : styles.tab}
             >
-              Registrarse
+              Crear cuenta
             </button>
           </div>
 
@@ -535,7 +606,7 @@ export function App(): React.ReactElement {
             {authTab === 'signup' && (
               <input
                 type="text"
-                placeholder="Apodo / Callsign (ej. Rommel07)"
+                placeholder="Nombre de Comandante (ej. Rommel07)"
                 value={callsign}
                 onChange={(e) => setCallsign(e.target.value)}
                 style={styles.input}
@@ -567,19 +638,19 @@ export function App(): React.ReactElement {
             )}
             {authMsg && <div style={{ color: '#34d399', fontSize: 13 }}>{authMsg}</div>}
             {authError && <div style={{ color: '#f87171', fontSize: 13 }}>{authError}</div>}
-            <button type="submit" disabled={busy} style={styles.primaryBtn}>
+            <button type="submit" disabled={busy} style={styles.battleBtn}>
               {busy
-                ? 'Procesando...'
+                ? 'Conectando...'
                 : authTab === 'signup'
-                  ? 'Crear cuenta'
+                  ? 'REGISTRAR COMANDANTE'
                   : authTab === 'confirm'
-                    ? 'Confirmar y entrar'
-                    : 'Entrar al Hangar'}
+                    ? 'CONFIRMAR Y ENTRAR'
+                    : 'ENTRAR AL GARAJE'}
             </button>
           </form>
 
           {!isCognito && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
               <button
                 type="button"
                 onClick={() => handleQuickDevLogin(true)}
@@ -601,7 +672,9 @@ export function App(): React.ReactElement {
     );
   }
 
-  // 2. Active 3D Match View
+  // =========================================================================
+  // 2. ACTIVE 3D BATTLE VIEW (WoTB Tactical HUD & Optics)
+  // =========================================================================
   if (activeRoom) {
     const mapDef = MAPS[activeRoom.mapId];
     const currentSpec = getEffectiveTankSpec(hud.tankClass, balanceConfig);
@@ -614,54 +687,153 @@ export function App(): React.ReactElement {
       hud.modules.gun !== 'ok' ||
       hud.modules.turret !== 'ok';
     const isPlaying = hud.status === 'playing';
+    const reticleColor = penColor(reticle.aimPenStatus, hud.reload <= 0);
+    const ringCircumference = 2 * Math.PI * 20;
+
+    // Build high-visibility tactical alert for broken modules!
+    const brokenAlerts: Array<{ text: string; urgent: boolean }> = [];
+    if (hud.modules.tracks === 'broken') {
+      brokenAlerts.push({
+        text: `⛔ ¡ORUGAS DESTRUIDAS! INMOVILIZADO · REPARANDO ${hud.modules.tracksTimer.toFixed(1)}s · PULSÁ [R]`,
+        urgent: true,
+      });
+    }
+    if (hud.modules.gun === 'broken') {
+      brokenAlerts.push({
+        text: `⚠️ CAÑÓN DAÑADO (+85% RECARGA · DISPERSIÓN) · ${hud.modules.gunTimer.toFixed(1)}s [R]`,
+        urgent: false,
+      });
+    }
+    if (hud.modules.engine === 'broken') {
+      brokenAlerts.push({
+        text: `🔥 MOTOR AVERIADO (-62% VELOCIDAD) · ${hud.modules.engineTimer.toFixed(1)}s [R]`,
+        urgent: false,
+      });
+    }
+    if (hud.modules.turret === 'broken') {
+      brokenAlerts.push({
+        text: `⚙️ TORRETA ATASCADA (-68% GIRO) · ${hud.modules.turretTimer.toFixed(1)}s [R]`,
+        urgent: false,
+      });
+    }
 
     return (
       <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', userSelect: 'none' }}>
         <div ref={canvasHostRef} style={{ width: '100%', height: '100%', cursor: 'crosshair' }} />
 
+        {/* WoTB Sniper Gunner Optic Overlay */}
         {reticle.sniperMode && isPlaying && hud.alive && (
           <div style={styles.sniperOverlay}>
-            <div style={styles.sniperRing} />
+            <svg width="100%" height="100%" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">
+              <circle cx="500" cy="500" r="340" fill="none" stroke="rgba(148,163,184,0.45)" strokeWidth="1.5" />
+              <line x1="120" y1="500" x2="465" y2="500" stroke="rgba(226,232,240,0.65)" strokeWidth="1.2" />
+              <line x1="535" y1="500" x2="880" y2="500" stroke="rgba(226,232,240,0.65)" strokeWidth="1.2" />
+              <line x1="500" y1="180" x2="500" y2="465" stroke="rgba(226,232,240,0.65)" strokeWidth="1.2" />
+              <line x1="500" y1="535" x2="500" y2="820" stroke="rgba(226,232,240,0.65)" strokeWidth="1.2" />
+              {/* Mil-dot range ticks */}
+              {[360, 410, 445, 555, 590, 640].map((x) => (
+                <line key={x} x1={x} y1="492" x2={x} y2="508" stroke="rgba(226,232,240,0.7)" strokeWidth="1.4" />
+              ))}
+              {[545, 575, 610, 650].map((y) => (
+                <line key={y} x1="490" y1={y} x2="510" y2={y} stroke="rgba(226,232,240,0.6)" strokeWidth="1.4" />
+              ))}
+            </svg>
+            <div style={styles.sniperBadge}>ÓPTICA ARTILLERO 2.5x · [SHIFT] SALIR</div>
           </div>
         )}
 
+        {/* WoTB Dual Reticle + Circular Reload Ring + Penetration Preview */}
         {isPlaying && hud.alive && (
           <>
             <div style={styles.cameraCrosshair}>
-              <div style={styles.crosshairDot} />
+              <div style={{ ...styles.crosshairDot, background: reticleColor }} />
             </div>
+
             {reticle.gunVisible && (
               <div
                 style={{
-                  ...styles.gunReticle,
+                  position: 'absolute',
                   left: `${reticle.gunScreenX}%`,
                   top: `${reticle.gunScreenY}%`,
-                  borderColor: hud.reload <= 0 ? '#4ade80' : '#f59e0b',
+                  transform: 'translate(-50%, -50%)',
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
                 }}
-              />
+              >
+                <svg width="52" height="52" viewBox="0 0 52 52">
+                  <circle
+                    cx="26"
+                    cy="26"
+                    r="20"
+                    fill="none"
+                    stroke="rgba(15, 23, 42, 0.72)"
+                    strokeWidth="3.5"
+                  />
+                  <circle
+                    cx="26"
+                    cy="26"
+                    r="20"
+                    fill="none"
+                    stroke={reticleColor}
+                    strokeWidth="3"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringCircumference * (1 - reloadProgress)}
+                    transform="rotate(-90 26 26)"
+                  />
+                  <line x1="26" y1="2" x2="26" y2="10" stroke={reticleColor} strokeWidth="2" />
+                  <line x1="26" y1="42" x2="26" y2="50" stroke={reticleColor} strokeWidth="2" />
+                  <line x1="2" y1="26" x2="10" y2="26" stroke={reticleColor} strokeWidth="2" />
+                  <line x1="42" y1="26" x2="50" y2="26" stroke={reticleColor} strokeWidth="2" />
+                </svg>
+                {reticle.aimTargetName && (
+                  <div
+                    style={{
+                      marginTop: 2,
+                      padding: '2px 7px',
+                      borderRadius: 4,
+                      background: 'rgba(2, 6, 23, 0.85)',
+                      border: `1px solid ${reticleColor}`,
+                      color: reticleColor,
+                      fontSize: 11,
+                      fontWeight: 800,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {reticle.aimTargetClass} · {reticle.aimDistanceM}m{' '}
+                    {reticle.aimPenStatus === 'pen'
+                      ? '· PENETRA'
+                      : reticle.aimPenStatus === 'risk'
+                        ? '· ANGULADO'
+                        : '· BLINDAJE GRUESO'}
+                  </div>
+                )}
+              </div>
             )}
           </>
         )}
 
         {isPlaying && hud.alive && !reticle.pointerLocked && !matchSummary && (
           <div style={styles.lockHint}>
-            🖱️ Hacé <strong>click en el juego</strong> para apuntar con el mouse ·{' '}
-            <strong>Shift / Rueda</strong>: Zoom · <strong>ESC</strong>: liberar cursor
+            🖱️ Hacé <strong>click en el campo</strong> para apuntar ·{' '}
+            <strong>Shift / Rueda</strong>: Óptica Sniper · <strong>R</strong>: Reparar ·{' '}
+            <strong>ESC</strong>: liberar mouse
           </div>
         )}
 
-        {/* Top HUD */}
+        {/* Top WoTB Scoreboard Bar */}
         <div style={styles.hudTop}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={styles.modeTag}>
               {activeRoom.gameType === 'capture' ? '🚩 BANDERAS' : '💥 ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()}
             </span>
-            <span style={{ color: '#a3e635', fontWeight: 800, fontSize: 16 }}>
+            <span style={{ color: '#a3e635', fontWeight: 900, fontSize: 17 }}>
               ALIADOS {hud.alliesScore}
             </span>
             <span style={{ color: '#64748b', fontSize: 12 }}>/{hud.scoreToWin}</span>
-            <span style={{ color: '#94a3b8' }}>vs</span>
-            <span style={{ color: '#f87171', fontWeight: 800, fontSize: 16 }}>
+            <span style={{ color: '#94a3b8' }}>VS</span>
+            <span style={{ color: '#f87171', fontWeight: 900, fontSize: 17 }}>
               EJE {hud.axisScore}
             </span>
             <span style={styles.badge}>
@@ -673,7 +845,6 @@ export function App(): React.ReactElement {
             </span>
           </div>
 
-          {/* Capture flags live status pills */}
           {hud.flags.length > 0 && (
             <div style={{ display: 'flex', gap: 6 }}>
               {hud.flags.map((f) => {
@@ -687,7 +858,7 @@ export function App(): React.ReactElement {
                 return (
                   <div key={f.id} style={{ ...styles.flagPill, background: bg }}>
                     <span>{f.label}</span>
-                    <span style={{ fontSize: 10, opacity: 0.9 }}>
+                    <span style={{ fontSize: 10, opacity: 0.92 }}>
                       {f.contested ? '⚡' : `${Math.round(Math.abs(f.captureProgress) * 100)}%`}
                     </span>
                   </div>
@@ -696,9 +867,9 @@ export function App(): React.ReactElement {
             </div>
           )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
-            <span style={{ color: '#cbd5e1' }}>Daño: {hud.damageDealt}</span>
-            <span style={{ color: '#7dd3fc' }}>Reb: {hud.bounces}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
+            <span style={{ color: '#fb923c', fontWeight: 700 }}>DMG {hud.damageDealt}</span>
+            <span style={{ color: '#7dd3fc', fontWeight: 700 }}>BLQ {hud.damageBlocked}</span>
             <span style={{ color: '#94a3b8' }}>{pingMs} ms</span>
             {isAdmin && (
               <button
@@ -742,101 +913,153 @@ export function App(): React.ReactElement {
           ))}
         </div>
 
-        {/* Bottom-Left: Unit Info, HP, Reload, Special & 4 Modules */}
+        {/* Bold WoTB Broken-Module Tactical Alert Stack (Center-Bottom) */}
+        {isPlaying && hud.alive && brokenAlerts.length > 0 && (
+          <div style={styles.moduleAlertStack}>
+            {brokenAlerts.map((al, i) => (
+              <div
+                key={i}
+                className={al.urgent ? 'irongrid-pulse' : undefined}
+                style={{
+                  ...styles.moduleAlertBanner,
+                  background: al.urgent ? 'rgba(185, 28, 28, 0.92)' : 'rgba(180, 83, 9, 0.9)',
+                  borderColor: al.urgent ? '#fca5a5' : '#fde047',
+                }}
+              >
+                {al.text}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Bottom-Left: WoTB Tank Blueprint + Speedometer + HP/Reload/Modules */}
         <div style={styles.hudBottomLeft}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-            <strong style={{ color: teamColor(activeRoom.team), fontSize: 13 }}>
-              {unitName} ({currentSpec.label})
-            </strong>
-            <span style={{ fontSize: 12, fontWeight: 700, color: hud.reload <= 0 ? '#4ade80' : '#f59e0b' }}>
-              {hud.reload <= 0 ? 'CAÑÓN LISTO' : `${hud.reload.toFixed(1)}s`}
-            </span>
-          </div>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <TankDamageDiagram modules={hud.modules} hasTurret={currentSpec.hasTurret} />
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#cbd5e1', marginBottom: 3 }}>
-            <span>HP {hud.hp}/{hud.maxHp}</span>
-            <span>Pen {currentSpec.penetrationMm}mm · Blind. {currentSpec.armorFrontMm}mm</span>
-          </div>
-
-          <div style={styles.barTrack}>
-            <div
-              style={{
-                width: `${Math.max(0, (hud.hp / Math.max(1, hud.maxHp)) * 100)}%`,
-                height: '100%',
-                background: hud.hp / hud.maxHp > 0.55 ? '#22c55e' : hud.hp / hud.maxHp > 0.28 ? '#f59e0b' : '#ef4444',
-                borderRadius: 4,
-                transition: 'width 120ms linear',
-              }}
-            />
-          </div>
-
-          <div style={{ ...styles.barTrack, height: 6, marginTop: 6 }}>
-            <div
-              style={{
-                width: `${reloadProgress * 100}%`,
-                height: '100%',
-                background: hud.reload <= 0 ? '#38bdf8' : '#f59e0b',
-                borderRadius: 4,
-              }}
-            />
-          </div>
-
-          {/* 4 Module Badges */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginTop: 10 }}>
-            {(['tracks', 'engine', 'gun', 'turret'] as const).map((mod) => {
-              const status = hud.modules[mod];
-              const timer = hud.modules[`${mod}Timer`];
-              return (
-                <div
-                  key={mod}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <strong style={{ color: teamColor(activeRoom.team), fontSize: 15, letterSpacing: 0.4 }}>
+                  {unitName}
+                </strong>
+                <span
                   style={{
-                    ...styles.modulePill,
-                    borderColor: moduleColor(status),
-                    color: moduleColor(status),
+                    fontSize: 13,
+                    fontWeight: 900,
+                    color: hud.modules.tracks === 'broken' ? '#ef4444' : '#e2e8f0',
+                    background: '#0f172a',
+                    padding: '2px 7px',
+                    borderRadius: 5,
+                    border: '1px solid #334155',
                   }}
                 >
-                  <div style={{ fontSize: 10, fontWeight: 700 }}>{MODULE_LABELS[mod].toUpperCase()}</div>
-                  <div style={{ fontSize: 10, opacity: 0.9 }}>
-                    {status === 'ok' ? 'OK' : `${timer.toFixed(0)}s`}
-                  </div>
-                </div>
-              );
-            })}
+                  {hud.modules.tracks === 'broken' ? '0 km/h ⛔' : `${reticle.speedKmh} km/h`}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#cbd5e1', marginBottom: 3 }}>
+                <span>HP <strong>{hud.hp}</strong>/{hud.maxHp}</span>
+                <span style={{ fontWeight: 800, color: hud.reload <= 0 ? '#4ade80' : '#f59e0b' }}>
+                  {hud.reload <= 0 ? 'CAÑÓN LISTO' : `RECARGA ${hud.reload.toFixed(1)}s`}
+                </span>
+              </div>
+
+              <div style={styles.barTrack}>
+                <div
+                  style={{
+                    width: `${Math.max(0, (hud.hp / Math.max(1, hud.maxHp)) * 100)}%`,
+                    height: '100%',
+                    background:
+                      hud.hp / hud.maxHp > 0.55
+                        ? 'linear-gradient(90deg, #16a34a, #4ade80)'
+                        : hud.hp / hud.maxHp > 0.28
+                          ? 'linear-gradient(90deg, #d97706, #fbbf24)'
+                          : 'linear-gradient(90deg, #b91c1c, #f87171)',
+                    borderRadius: 4,
+                    transition: 'width 110ms linear',
+                  }}
+                />
+              </div>
+
+              <div style={{ ...styles.barTrack, height: 6, marginTop: 5 }}>
+                <div
+                  style={{
+                    width: `${reloadProgress * 100}%`,
+                    height: '100%',
+                    background: hud.reload <= 0 ? '#38bdf8' : '#f59e0b',
+                    borderRadius: 4,
+                  }}
+                />
+              </div>
+
+              {/* Compact 4-module status badges */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, marginTop: 8 }}>
+                {(['tracks', 'engine', 'gun', 'turret'] as const).map((mod) => {
+                  const status = hud.modules[mod];
+                  const timer = hud.modules[`${mod}Timer`];
+                  return (
+                    <div
+                      key={mod}
+                      className={status === 'broken' ? 'irongrid-pulse' : undefined}
+                      style={{
+                        ...styles.modulePill,
+                        borderColor: moduleColor(status),
+                        color: moduleColor(status),
+                      }}
+                    >
+                      <div style={{ fontSize: 9, fontWeight: 800 }}>{MODULE_LABELS[mod].slice(0, 5).toUpperCase()}</div>
+                      <div style={{ fontSize: 10, fontWeight: 700 }}>
+                        {status === 'ok' ? 'OK' : `${timer.toFixed(0)}s`}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
-          {/* Special Ability / Repair Kit Row */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, fontSize: 11 }}>
+          {/* Consumables & Ability Bar */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginTop: 8,
+              paddingTop: 7,
+              borderTop: '1px solid #1e293b',
+              fontSize: 11,
+            }}
+          >
             <span
               style={{
-                color:
-                  hud.repairCooldown > 0 ? '#94a3b8' : anyModuleDamaged ? '#facc15' : '#4ade80',
-                fontWeight: 700,
+                color: hud.repairCooldown > 0 ? '#64748b' : anyModuleDamaged ? '#facc15' : '#4ade80',
+                fontWeight: 800,
               }}
             >
-              [R] Reparar: {hud.repairCooldown > 0 ? `${Math.ceil(hud.repairCooldown)}s` : 'LISTO'}
+              🔧 [R] Kit Reparación: {hud.repairCooldown > 0 ? `${Math.ceil(hud.repairCooldown)}s` : 'LISTO'}
             </span>
             {currentSpec.hasRockets ? (
               <span
                 style={{
-                  color: hud.rocketCooldown > 0 ? '#94a3b8' : '#fb923c',
-                  fontWeight: 700,
+                  color: hud.rocketCooldown > 0 ? '#64748b' : '#fb923c',
+                  fontWeight: 800,
                 }}
               >
-                [F] Cohetes: {hud.rocketCooldown > 0 ? `${Math.ceil(hud.rocketCooldown)}s` : 'LISTOS 🚀'}
+                🚀 [F] Cohetes: {hud.rocketCooldown > 0 ? `${Math.ceil(hud.rocketCooldown)}s` : 'LISTOS'}
               </span>
             ) : !currentSpec.hasTurret ? (
-              <span style={{ color: '#38bdf8', fontWeight: 700 }}>Sin torreta (girar chasis)</span>
+              <span style={{ color: '#38bdf8', fontWeight: 700 }}>🎯 Sin torreta (girar chasis)</span>
             ) : (
-              <span style={{ color: '#94a3b8' }}>Shift: Zoom</span>
+              <span style={{ color: '#94a3b8' }}>[Shift] Óptica Sniper</span>
             )}
           </div>
         </div>
 
-        {/* Bottom-Right: Live 2D Minimap (map-aware + flags!) */}
+        {/* Bottom-Right: Tactical Minimap */}
         <div style={styles.minimapBox}>
           <svg
-            width="160"
-            height="160"
+            width="164"
+            height="164"
             viewBox={`${-mapDef.arenaHalf} ${-mapDef.arenaHalf} ${mapDef.arenaSize} ${mapDef.arenaSize}`}
           >
             <rect
@@ -844,7 +1067,7 @@ export function App(): React.ReactElement {
               y={-mapDef.arenaHalf}
               width={mapDef.arenaSize}
               height={mapDef.arenaSize}
-              fill="#0f172a"
+              fill="#0b1320"
             />
             {mapDef.obstacles.map((o) => (
               <rect
@@ -880,14 +1103,7 @@ export function App(): React.ReactElement {
                   }
                   strokeWidth={1.6}
                 />
-                <text
-                  x={f.x}
-                  y={f.z + 3}
-                  textAnchor="middle"
-                  fill="#ffffff"
-                  fontSize="9"
-                  fontWeight="bold"
-                >
+                <text x={f.x} y={f.z + 3} textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="bold">
                   {f.label}
                 </text>
               </g>
@@ -906,7 +1122,7 @@ export function App(): React.ReactElement {
                         y2={Math.cos(reticle.cameraYaw) * 24}
                         stroke="#facc15"
                         strokeWidth={1.8}
-                        strokeOpacity={0.8}
+                        strokeOpacity={0.85}
                       />
                     )}
                     <circle
@@ -921,14 +1137,14 @@ export function App(): React.ReactElement {
           </svg>
         </div>
 
-        {/* Waiting / Countdown / Respawn Class Selector Overlays */}
+        {/* Waiting / Countdown / Respawn Class Selector */}
         {hud.status === 'waiting' &&
           !matchSummary &&
           renderClassPicker(
             activeRoom.team,
             hud.pendingClass,
             'Esperando jugadores mínimos...',
-            'La partida sin bots está pausada hasta que haya al menos 1 jugador por bando. Mientras tanto, elegí tu tanque (teclas 1-4):'
+            'Sala sin bots pausada hasta reunir al menos 1 comandante por bando. Elegí tu blindado (1-4):'
           )}
 
         {hud.status === 'countdown' &&
@@ -937,7 +1153,7 @@ export function App(): React.ReactElement {
             activeRoom.team,
             hud.pendingClass,
             `¡LA BATALLA INICIA EN ${hud.countdownRemaining}s!`,
-            `Mapa: ${mapDef.name} · Elegí tu clase antes de desplegar (teclas 1-4, tu tanque 3D cambia en vivo):`
+            `Mapa: ${mapDef.name} · Elegí tu clase antes de desplegar (teclas 1-4):`
           )}
 
         {isPlaying &&
@@ -946,34 +1162,58 @@ export function App(): React.ReactElement {
           renderClassPicker(
             activeRoom.team,
             hud.pendingClass,
-            `Tanque destruido · Reapareciendo en ${Math.ceil(hud.respawn)}s`,
-            'Podés cambiar de clase (teclas 1-4) antes de volver a entrar al campo de batalla:'
+            `Vehículo destruido · Reapareciendo en ${Math.ceil(hud.respawn)}s`,
+            'Tu mouse está libre — elegí tu próximo tanque antes de volver a la batalla:'
           )}
 
+        {/* Post-Match WoTB Battle Report */}
         {matchSummary && (
-          <div style={styles.overlayCenter}>
-            <h2 style={{ marginTop: 0 }}>
+          <div
+            style={styles.overlayCenter}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={styles.brandBadge}>REPORTE DE BATALLA</div>
+            <h2 style={{ margin: '8px 0 4px', fontSize: 26 }}>
               {matchSummary.winner === 'draw'
-                ? 'Empate táctico'
-                : `Victoria ${teamLabel(matchSummary.winner)}`}
+                ? 'EMPATE TÁCTICO'
+                : `VICTORIA ${teamLabel(matchSummary.winner)}`}
             </h2>
-            <p style={{ fontSize: 18, fontWeight: 700 }}>
-              Aliados {matchSummary.alliesScore} — Eje {matchSummary.axisScore}
+            <p style={{ fontSize: 18, fontWeight: 800, margin: '4px 0 14px' }}>
+              <span style={{ color: '#a3e635' }}>Aliados {matchSummary.alliesScore}</span>
+              {' — '}
+              <span style={{ color: '#f87171' }}>Eje {matchSummary.axisScore}</span>
             </p>
-            <div style={{ textAlign: 'left', fontSize: 13, marginBottom: 16 }}>
-              {matchSummary.players.map((p) => (
-                <div
-                  key={p.id}
-                  style={{ display: 'flex', justifyContent: 'space-between', gap: 18, padding: '2px 0' }}
-                >
-                  <span style={{ color: teamColor(p.team) }}>
-                    {p.name} ({TANK_CLASSES[p.tankClass].label}) {p.isBot ? 'IA' : ''}
-                  </span>
-                  <span style={{ color: '#cbd5e1' }}>
-                    {p.kills}K/{p.deaths}D · {p.damageDealt} DMG · {p.bounces} Reb.
-                  </span>
-                </div>
-              ))}
+            <div style={{ textAlign: 'left', fontSize: 12, marginBottom: 16, maxHeight: 260, overflowY: 'auto' }}>
+              {matchSummary.players
+                .slice()
+                .sort((a, b) => b.damageDealt - a.damageDealt)
+                .map((p) => {
+                  const unit =
+                    p.team === 'axis'
+                      ? TANK_CLASSES[p.tankClass].axisName
+                      : TANK_CLASSES[p.tankClass].alliesName;
+                  return (
+                    <div
+                      key={p.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 16,
+                        padding: '5px 8px',
+                        borderBottom: '1px solid #1e293b',
+                      }}
+                    >
+                      <span style={{ color: teamColor(p.team), fontWeight: 700 }}>
+                        {p.name} · {unit} {p.isBot ? '(IA)' : ''}
+                      </span>
+                      <span style={{ color: '#cbd5e1' }}>
+                        <strong style={{ color: '#fb923c' }}>{p.damageDealt} DMG</strong> · {p.kills}K/{p.deaths}D ·{' '}
+                        {p.bounces} Reb. {p.flagsCaptured > 0 ? `· 🚩${p.flagsCaptured}` : ''}
+                      </span>
+                    </div>
+                  );
+                })}
             </div>
             <button
               type="button"
@@ -981,9 +1221,9 @@ export function App(): React.ReactElement {
                 wsRef.current?.send({ type: 'leave_room' });
                 setActiveRoom(null);
               }}
-              style={styles.primaryBtn}
+              style={styles.battleBtn}
             >
-              Volver al Hangar
+              VOLVER AL GARAJE
             </button>
           </div>
         )}
@@ -1001,101 +1241,257 @@ export function App(): React.ReactElement {
     );
   }
 
-  // 3. Upgraded Tactical Lobby / Hangar
+  // =========================================================================
+  // 3. WoTB-STYLE GARAGE LOBBY, LEADERBOARD & AWS TELEMETRY
+  // =========================================================================
+  const previewSpec = getEffectiveTankSpec(previewClass, balanceConfig);
+  const previewUnitName = previewTeam === 'axis' ? previewSpec.axisName : previewSpec.alliesName;
+
+  const statBars = [
+    { label: 'Potencia de Fuego (Daño)', val: previewSpec.shellDamage, max: 90, unit: 'HP', color: '#fb923c' },
+    { label: 'Penetración Blindaje', val: previewSpec.penetrationMm, max: 210, unit: 'mm', color: '#facc15' },
+    { label: 'Blindaje Frontal', val: previewSpec.armorFrontMm, max: 180, unit: 'mm', color: '#38bdf8' },
+    { label: 'Movilidad', val: Math.round(previewSpec.forwardSpeed * 3.1), max: 60, unit: 'km/h', color: '#4ade80' },
+  ];
+
   return (
     <div style={styles.page}>
       <div style={styles.lobbyShell}>
+        {/* Top Command Header & Navigation */}
         <div style={styles.lobbyHeader}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <h1 style={{ margin: 0, fontSize: 26, letterSpacing: 0.8 }}>IRONGRID 3D</h1>
-              <span style={styles.brandBadge}>WUNDERWAFFE · EJE vs ALIADOS</span>
+              <h1 style={{ margin: 0, fontSize: 26, fontWeight: 900, letterSpacing: 1.2 }}>
+                IRON<span style={{ color: '#f59e0b' }}>GRID</span>
+              </h1>
+              <span style={styles.brandBadge}>WUNDERWAFFE BLITZ 3D</span>
             </div>
-            <div style={{ fontSize: 13, color: '#94a3b8', marginTop: 4 }}>
-              Piloto: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email}) ·
-              Servidor:{' '}
-              <span style={{ color: wsConnected ? '#34d399' : '#f87171', fontWeight: 600 }}>
-                {wsConnected ? `Online (${pingMs} ms)` : 'Conectando...'}
+            <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+              Comandante: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email}) ·{' '}
+              <span style={{ color: wsConnected ? '#4ade80' : '#f87171', fontWeight: 700 }}>
+                {wsConnected ? `● Servidor Online (${pingMs} ms)` : '○ Conectando...'}
               </span>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              onClick={() => setLobbyTab('garage')}
+              style={lobbyTab === 'garage' ? styles.navActive : styles.navBtn}
+            >
+              🎮 Garaje y Batalla
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLobbyTab('leaderboard');
+                void fetchLeaderboard();
+              }}
+              style={lobbyTab === 'leaderboard' ? styles.navActive : styles.navBtn}
+            >
+              🏆 Tabla de Posiciones
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLobbyTab('analytics');
+                void fetchAnalytics();
+              }}
+              style={lobbyTab === 'analytics' ? styles.navActive : styles.navBtn}
+            >
+              ☁️ Telemetría AWS
+            </button>
             {isAdmin && (
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
-                style={{ ...styles.tabActive, borderColor: '#facc15', color: '#fef08a' }}
+                style={{ ...styles.navBtn, borderColor: '#facc15', color: '#fef08a' }}
               >
-                ⚙️ Panel Admin
+                ⚙️ Balance Admin
               </button>
             )}
-            <button type="button" onClick={handleLogout} style={styles.tab}>
-              Cerrar sesión
+            <button type="button" onClick={handleLogout} style={styles.navBtn}>
+              Salir
             </button>
           </div>
         </div>
 
-        {wsError && <div style={{ color: '#f87171', marginBottom: 12 }}>{wsError}</div>}
+        {wsError && <div style={{ color: '#f87171', marginBottom: 12, fontSize: 13 }}>{wsError}</div>}
 
-        <div style={styles.lobbyGrid}>
-          {/* Left: Create & Join Rooms */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={styles.section}>
-              <h3 style={{ margin: '0 0 10px' }}>Desplegar nueva batalla</h3>
+        {/* TAB 1: GARAGE & BATTLE */}
+        {lobbyTab === 'garage' && (
+          <div style={styles.garageLayout}>
+            {/* Left: Interactive 3D Hangar Showcase + Tank Carousel */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={styles.section}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 800, letterSpacing: 1 }}>
+                      HANGAR 3D INTERACTIVO · {previewSpec.label.toUpperCase()}
+                    </div>
+                    <div style={{ fontSize: 24, fontWeight: 900, color: '#f8fafc', letterSpacing: 0.5 }}>
+                      {previewUnitName}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTeam('axis')}
+                      style={previewTeam === 'axis' ? styles.axisBtnActive : styles.tab}
+                    >
+                      EJE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTeam('allies')}
+                      style={previewTeam === 'allies' ? styles.alliesBtnActive : styles.tab}
+                    >
+                      ALIADOS
+                    </button>
+                  </div>
+                </div>
 
-              {/* Game Mode + Map Selector */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewGameType('capture');
-                    setNewRoomName(`Valle de Banderas ${newRoomMode}`);
-                  }}
-                  style={newGameType === 'capture' ? styles.tabActive : styles.tab}
-                >
-                  <div><strong>🚩 Captura de Banderas</strong></div>
-                  <div style={{ fontSize: 11, opacity: 0.85 }}>Mapa: Valle de Banderas (A/B/C)</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewGameType('elimination');
-                    setNewRoomName(`Fortaleza ${newRoomMode}`);
-                  }}
-                  style={newGameType === 'elimination' ? styles.tabActive : styles.tab}
-                >
-                  <div><strong>💥 Eliminación</strong></div>
-                  <div style={{ fontSize: 11, opacity: 0.85 }}>Mapa: Fortaleza Central</div>
-                </button>
+                <TankGaragePreview tankClass={previewClass} team={previewTeam} />
+
+                <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 10, marginBottom: 10 }}>
+                  {previewSpec.role}
+                </div>
+
+                {/* WoTB Tactical Stat Bars */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  {statBars.map((sb) => (
+                    <div key={sb.label}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 3 }}>
+                        <span style={{ color: '#94a3b8' }}>{sb.label}</span>
+                        <strong style={{ color: sb.color }}>
+                          {sb.val} {sb.unit}
+                        </strong>
+                      </div>
+                      <div style={{ ...styles.barTrack, height: 7 }}>
+                        <div
+                          style={{
+                            width: `${Math.min(100, (sb.val / sb.max) * 100)}%`,
+                            height: '100%',
+                            background: sb.color,
+                            borderRadius: 4,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
-              {/* Team Size Selector */}
-              <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-                {(['2v2', '1v1', '7v7'] as const).map((m) => (
+              {/* WoTB Bottom Tank Carousel (All 4 Classes) */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                {CLASS_ORDER.map((cid) => {
+                  const sp = getEffectiveTankSpec(cid, balanceConfig);
+                  const nm = previewTeam === 'axis' ? sp.axisName : sp.alliesName;
+                  const active = previewClass === cid;
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      onClick={() => setPreviewClass(cid)}
+                      style={{
+                        ...styles.carouselCard,
+                        borderColor: active ? '#f59e0b' : '#334155',
+                        background: active ? 'rgba(245, 158, 11, 0.16)' : 'rgba(15, 23, 42, 0.85)',
+                      }}
+                    >
+                      <div style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700 }}>
+                        {sp.label.toUpperCase()}
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 800, color: '#f8fafc', margin: '3px 0' }}>
+                        {nm}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+                        HP {sp.maxHp} · {sp.reloadSeconds}s
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Right: Operations Center (Deploy Battle + Active Rooms) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={styles.section}>
+                <h3 style={{ margin: '0 0 10px', fontSize: 16 }}>⚔️ Desplegar Batalla</h3>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
                   <button
-                    key={m}
                     type="button"
                     onClick={() => {
-                      setNewRoomMode(m);
-                      setNewRoomName(
-                        `${newGameType === 'capture' ? 'Valle de Banderas' : 'Fortaleza'} ${m}`
-                      );
+                      setNewGameType('capture');
+                      setNewRoomName(`Valle de Banderas ${newRoomMode}`);
                     }}
-                    style={newRoomMode === m ? styles.tabActive : styles.tab}
+                    style={newGameType === 'capture' ? styles.tabActive : styles.tab}
                   >
-                    {m === '2v2' ? '2vs2 (4 jug.)' : m === '1v1' ? '1vs1' : '7vs7 (14 tanques)'}
+                    <div><strong>🚩 Captura Banderas</strong></div>
+                    <div style={{ fontSize: 11, opacity: 0.85 }}>Valle A / B / C · 500 pts</div>
                   </button>
-                ))}
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewGameType('elimination');
+                      setNewRoomName(`Fortaleza ${newRoomMode}`);
+                    }}
+                    style={newGameType === 'elimination' ? styles.tabActive : styles.tab}
+                  >
+                    <div><strong>💥 Eliminación</strong></div>
+                    <div style={{ fontSize: 11, opacity: 0.85 }}>Fortaleza Central</div>
+                  </button>
+                </div>
 
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
+                  {(['1v1', '2v2', '7v7'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        setNewRoomMode(m);
+                        setNewRoomName(
+                          `${newGameType === 'capture' ? 'Valle de Banderas' : 'Fortaleza'} ${m}`
+                        );
+                      }}
+                      style={{
+                        ...(newRoomMode === m ? styles.tabActive : styles.tab),
+                        textAlign: 'center',
+                      }}
+                    >
+                      <strong>{m.toUpperCase()}</strong>
+                    </button>
+                  ))}
+                </div>
+
                 <input
                   type="text"
                   value={newRoomName}
                   onChange={(e) => setNewRoomName(e.target.value)}
                   placeholder="Nombre de la sala"
-                  style={{ ...styles.input, flex: 1, minWidth: 160 }}
+                  style={{ ...styles.input, width: '100%', marginBottom: 10 }}
                 />
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                    color: '#cbd5e1',
+                    marginBottom: 12,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={fillBots}
+                    onChange={(e) => setFillBots(e.target.checked)}
+                  />
+                  Completar con Bots IA (sin bots espera mínimo 1 jugador por bando)
+                </label>
+
                 <button
                   type="button"
                   disabled={!wsConnected}
@@ -1110,125 +1506,122 @@ export function App(): React.ReactElement {
                       callsign: session.callsign,
                     })
                   }
-                  style={styles.primaryBtn}
+                  style={{ ...styles.battleBtn, width: '100%' }}
                 >
-                  ¡A la batalla!
+                  ¡A LA BATALLA!
                 </button>
               </div>
 
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 13,
-                  color: '#cbd5e1',
-                  marginTop: 10,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={fillBots}
-                  onChange={(e) => setFillBots(e.target.checked)}
-                />
-                Completar con Bots IA (sin bots, la partida se pausa hasta juntar mínimo 1 por bando)
-              </label>
-            </div>
+              {/* Active Rooms List */}
+              <div style={{ ...styles.section, flex: 1 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <h3 style={{ margin: 0, fontSize: 15 }}>📡 Salas Activas ({rooms.length})</h3>
+                  <button
+                    type="button"
+                    onClick={() => wsRef.current?.send({ type: 'list_rooms' })}
+                    style={styles.smallBtn}
+                  >
+                    ↻
+                  </button>
+                </div>
 
-            <div style={styles.section}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <h3 style={{ margin: 0 }}>Salas activas ({rooms.length})</h3>
-                <button
-                  type="button"
-                  onClick={() => wsRef.current?.send({ type: 'list_rooms' })}
-                  style={styles.smallBtn}
-                >
-                  Actualizar
-                </button>
-              </div>
-
-              {rooms.length === 0 ? (
-                <p style={{ color: '#94a3b8', fontSize: 14, margin: 0 }}>
-                  Sin salas en curso. Creá una partida de Captura de Banderas o Eliminación arriba.
-                </p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {rooms.map((r) => (
-                    <div key={r.roomId} style={styles.roomRow}>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={styles.modeTag}>
-                            {r.gameType === 'capture' ? '🚩' : '💥'} {r.mode.toUpperCase()}
-                          </span>
-                          <strong>{r.name}</strong>
+                {rooms.length === 0 ? (
+                  <p style={{ color: '#94a3b8', fontSize: 13, margin: 0 }}>
+                    No hay batallas en curso. Creá una sala arriba para invitar a tus amigos.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 230, overflowY: 'auto' }}>
+                    {rooms.map((r) => (
+                      <div key={r.roomId} style={styles.roomRow}>
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span style={styles.modeTag}>
+                              {r.gameType === 'capture' ? '🚩' : '💥'} {r.mode.toUpperCase()}
+                            </span>
+                            <strong style={{ fontSize: 13 }}>{r.name}</strong>
+                          </div>
+                          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 3 }}>
+                            {MAPS[r.mapId].name} · Aliados {r.alliesCount}/{r.maxPerTeam} · Eje {r.axisCount}/{r.maxPerTeam} · 👥 {r.humanCount}
+                          </div>
                         </div>
-                        <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 3 }}>
-                          {MAPS[r.mapId].name} · Aliados {r.alliesCount}/{r.maxPerTeam} · Eje {r.axisCount}/{r.maxPerTeam} · Humanos: {r.humanCount}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            wsRef.current?.send({
+                              type: 'join_room',
+                              roomId: r.roomId,
+                              callsign: session.callsign,
+                            })
+                          }
+                          style={styles.joinBtn}
+                        >
+                          Unirse
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          wsRef.current?.send({
-                            type: 'join_room',
-                            roomId: r.roomId,
-                            callsign: session.callsign,
-                          })
-                        }
-                        style={styles.primaryBtn}
-                      >
-                        Unirse
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right: 4 Wunderwaffe Classes Guide + Leaderboard */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={styles.section}>
-              <h3 style={{ margin: '0 0 8px' }}>4 Clases Wunderwaffe (Eje / Aliados)</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12, color: '#cbd5e1' }}>
-                <div>
-                  <strong style={{ color: '#38bdf8' }}>Ligero</strong> (Kugelblitz / Gyro-Strike): Torreta esférica, altísima velocidad y cadencia. Penetra laterales de Mediano/TD y solo retaguardia de Pesados.
-                </div>
-                <div>
-                  <strong style={{ color: '#fb923c' }}>Mediano</strong> (Panzer-Wurf E-45 / T69-Calliope): Blindaje inclinado + <strong>salva de 5 cohetes [F / Click Der.]</strong>.
-                </div>
-                <div>
-                  <strong style={{ color: '#f87171' }}>Pesado</strong> (VK-45P Koloss / TOG-W Leviathan): Blindaje recto grueso, torreta adelantada, aguanta Medianos de frente, lento y letal.
-                </div>
-                <div>
-                  <strong style={{ color: '#a3e635' }}>Cazatanques</strong> (StuG-X Viper / SU-85X Molot): Sin torreta, blindaje muy inclinado, <strong>perfora Pesados de frente</strong> con mínima caída balística.
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
+          </div>
+        )}
 
-            <div style={styles.section}>
-              <h3 style={{ margin: '0 0 8px' }}>Ranking Global (DynamoDB)</h3>
-              {leaderboard.length === 0 ? (
-                <p style={{ color: '#94a3b8', fontSize: 13, margin: 0 }}>
-                  Completá una partida para registrar tus victorias y eliminaciones.
-                </p>
-              ) : (
-                <div style={{ fontSize: 13, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {leaderboard.slice(0, 6).map((row, idx) => (
-                    <div key={`${row.callsign}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>
-                        <strong style={{ color: '#38bdf8' }}>#{idx + 1}</strong> {row.callsign}
-                      </span>
-                      <span style={{ color: '#94a3b8' }}>
-                        {row.wins}V · {row.kills}K/{row.deaths}D
-                      </span>
-                    </div>
-                  ))}
+        {/* TAB 2: FULL LEADERBOARD */}
+        {lobbyTab === 'leaderboard' && (
+          <LeaderboardPanel
+            rows={leaderboard}
+            loading={lbLoading}
+            mode={lbMode}
+            tankClass={lbClass}
+            sortBy={lbSort}
+            onModeChange={setLbMode}
+            onClassChange={setLbClass}
+            onSortChange={setLbSort}
+            onRefresh={() => void fetchLeaderboard(lbMode, lbClass, lbSort)}
+          />
+        )}
+
+        {/* TAB 3: AWS TELEMETRY & FINOPS */}
+        {lobbyTab === 'analytics' && (
+          <div style={styles.section}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 20 }}>☁️ Telemetría en Vivo & FinOps AWS</h2>
+                <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                  Pipeline desacoplado: ECS Fargate ARM64 → EventBridge → Lambda ARM64 → DynamoDB + S3
                 </div>
-              )}
+              </div>
+              <button type="button" onClick={() => void fetchAnalytics()} style={styles.smallBtn}>
+                ↻ Actualizar
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
+              {[
+                { label: 'Región AWS', value: analytics?.region || 'us-east-2', color: '#38bdf8' },
+                { label: 'Partidas Totales', value: String(analytics?.totalMatches ?? 0), color: '#f8fafc' },
+                { label: 'Daño Acumulado', value: (analytics?.totalDamage ?? 0).toLocaleString(), color: '#fb923c' },
+                { label: 'Bajas Totales', value: String(analytics?.totalKills ?? 0), color: '#f87171' },
+                { label: 'Banderas Capturadas', value: String(analytics?.totalFlagsCaptured ?? 0), color: '#a3e635' },
+                { label: 'Disparos Rebotados', value: String(analytics?.totalBounces ?? 0), color: '#7dd3fc' },
+                {
+                  label: 'Balance Aliados / Eje',
+                  value: `${analytics?.alliesWins ?? 0}V / ${analytics?.axisWins ?? 0}V`,
+                  color: '#facc15',
+                },
+                {
+                  label: 'Costo Estimado Infra',
+                  value: `USD ${analytics?.estimatedCostPerHourUsd ?? 0.0325}/h`,
+                  color: '#4ade80',
+                },
+              ].map((card) => (
+                <div key={card.label} style={styles.metricCard}>
+                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 700 }}>{card.label}</div>
+                  <div style={{ fontSize: 22, fontWeight: 900, color: card.color, marginTop: 4 }}>{card.value}</div>
+                </div>
+              ))}
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {isAdmin && adminOpen && (
@@ -1250,7 +1643,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    background: 'radial-gradient(circle at top, #1e293b 0%, #0b1120 55%, #020617 100%)',
+    background: 'radial-gradient(circle at top, #1b2434 0%, #0b111d 55%, #020617 100%)',
     color: '#f8fafc',
     fontFamily: 'system-ui, -apple-system, sans-serif',
     padding: 16,
@@ -1271,43 +1664,98 @@ const styles: Record<string, React.CSSProperties> = {
     padding: 28,
     width: '100%',
     maxWidth: 430,
-    boxShadow: '0 25px 60px rgba(0,0,0,0.55)',
+    boxShadow: '0 25px 65px rgba(0,0,0,0.65)',
   },
   lobbyShell: {
-    background: 'rgba(15, 23, 42, 0.92)',
+    background: 'rgba(12, 18, 30, 0.94)',
     border: '1px solid #334155',
     borderRadius: 14,
-    padding: 22,
+    padding: 20,
     width: '100%',
-    maxWidth: 1020,
-    boxShadow: '0 25px 60px rgba(0,0,0,0.55)',
+    maxWidth: 1160,
+    boxShadow: '0 28px 70px rgba(0,0,0,0.65)',
   },
   lobbyHeader: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
     borderBottom: '1px solid #1e293b',
     paddingBottom: 14,
     marginBottom: 16,
   },
-  lobbyGrid: {
+  garageLayout: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-    gap: 16,
+    gridTemplateColumns: 'minmax(0, 1.45fr) minmax(300px, 1fr)',
+    gap: 14,
   },
   brandBadge: {
     display: 'inline-block',
-    fontSize: 11,
-    fontWeight: 700,
-    letterSpacing: 1,
+    fontSize: 10,
+    fontWeight: 800,
+    letterSpacing: 1.1,
     padding: '3px 8px',
-    borderRadius: 999,
-    background: 'rgba(56, 189, 248, 0.14)',
-    border: '1px solid rgba(56, 189, 248, 0.45)',
-    color: '#38bdf8',
+    borderRadius: 5,
+    background: 'rgba(245, 158, 11, 0.14)',
+    border: '1px solid rgba(245, 158, 11, 0.5)',
+    color: '#fbbf24',
+  },
+  navBtn: {
+    padding: '8px 13px',
+    borderRadius: 8,
+    border: '1px solid #334155',
+    background: 'rgba(30, 41, 59, 0.55)',
+    color: '#cbd5e1',
+    fontWeight: 600,
+    fontSize: 13,
+    cursor: 'pointer',
+  },
+  navActive: {
+    padding: '8px 13px',
+    borderRadius: 8,
+    border: '1px solid #f59e0b',
+    background: 'rgba(245, 158, 11, 0.2)',
+    color: '#fef08a',
+    fontWeight: 800,
+    fontSize: 13,
+    cursor: 'pointer',
+  },
+  axisBtnActive: {
+    padding: '6px 12px',
+    borderRadius: 7,
+    border: '1px solid #ef4444',
+    background: 'rgba(239, 68, 68, 0.25)',
+    color: '#fecaca',
+    fontWeight: 800,
+    fontSize: 12,
+    cursor: 'pointer',
+  },
+  alliesBtnActive: {
+    padding: '6px 12px',
+    borderRadius: 7,
+    border: '1px solid #84cc16',
+    background: 'rgba(132, 204, 22, 0.25)',
+    color: '#ecfccb',
+    fontWeight: 800,
+    fontSize: 12,
+    cursor: 'pointer',
+  },
+  carouselCard: {
+    border: '2px solid',
+    borderRadius: 9,
+    padding: '9px 10px',
+    textAlign: 'left',
+    cursor: 'pointer',
+  },
+  metricCard: {
+    background: 'rgba(15, 23, 42, 0.88)',
+    border: '1px solid #334155',
+    borderRadius: 10,
+    padding: 14,
   },
   modeTag: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: 800,
     padding: '2px 7px',
     borderRadius: 4,
@@ -1324,29 +1772,42 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#ffffff',
     fontSize: 12,
     fontWeight: 800,
-    border: '1px solid rgba(255,255,255,0.2)',
+    border: '1px solid rgba(255,255,255,0.22)',
   },
   section: {
-    background: 'rgba(30, 41, 59, 0.5)',
+    background: 'rgba(24, 33, 48, 0.65)',
     border: '1px solid #334155',
-    borderRadius: 10,
-    padding: 16,
+    borderRadius: 11,
+    padding: 15,
   },
   input: {
     padding: '10px 12px',
     borderRadius: 8,
     border: '1px solid #475569',
-    background: '#0f172a',
+    background: '#0a101d',
     color: '#f8fafc',
-    fontSize: 14,
+    fontSize: 13,
   },
-  primaryBtn: {
-    padding: '10px 18px',
-    borderRadius: 8,
+  battleBtn: {
+    padding: '12px 20px',
+    borderRadius: 9,
+    border: '1px solid #fbbf24',
+    background: 'linear-gradient(135deg, #d97706, #b45309)',
+    color: '#ffffff',
+    fontWeight: 900,
+    fontSize: 14,
+    letterSpacing: 0.9,
+    cursor: 'pointer',
+    boxShadow: '0 6px 20px rgba(217, 119, 6, 0.35)',
+  },
+  joinBtn: {
+    padding: '7px 13px',
+    borderRadius: 7,
     border: 'none',
     background: 'linear-gradient(135deg, #2563eb, #0284c7)',
     color: '#fff',
     fontWeight: 700,
+    fontSize: 12,
     cursor: 'pointer',
   },
   secondaryBtn: {
@@ -1359,12 +1820,13 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
   },
   smallBtn: {
-    padding: '6px 10px',
+    padding: '5px 10px',
     borderRadius: 6,
     border: '1px solid #475569',
     background: '#1e293b',
     color: '#f8fafc',
     cursor: 'pointer',
+    fontSize: 12,
   },
   dangerBtn: {
     padding: '6px 12px',
@@ -1372,42 +1834,43 @@ const styles: Record<string, React.CSSProperties> = {
     border: 'none',
     background: '#dc2626',
     color: '#fff',
-    fontWeight: 600,
+    fontWeight: 700,
+    fontSize: 12,
     cursor: 'pointer',
   },
   tab: {
-    padding: '8px 12px',
+    padding: '8px 11px',
     borderRadius: 8,
-    border: '1px solid #475569',
-    background: 'transparent',
+    border: '1px solid #334155',
+    background: 'rgba(15, 23, 42, 0.65)',
     color: '#cbd5e1',
     cursor: 'pointer',
-    fontSize: 13,
+    fontSize: 12,
     textAlign: 'left',
   },
   tabActive: {
-    padding: '8px 12px',
+    padding: '8px 11px',
     borderRadius: 8,
-    border: '1px solid #38bdf8',
-    background: 'rgba(14, 165, 233, 0.22)',
-    color: '#f8fafc',
+    border: '1px solid #f59e0b',
+    background: 'rgba(245, 158, 11, 0.2)',
+    color: '#fef08a',
     fontWeight: 700,
     cursor: 'pointer',
-    fontSize: 13,
+    fontSize: 12,
     textAlign: 'left',
   },
   roomRow: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: '10px 12px',
-    background: '#0f172a',
+    padding: '9px 11px',
+    background: '#0b1220',
     borderRadius: 8,
     border: '1px solid #334155',
   },
   hudTop: {
     position: 'absolute',
-    top: 12,
+    top: 10,
     left: 12,
     right: 12,
     display: 'flex',
@@ -1415,7 +1878,7 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 8,
-    background: 'rgba(2, 6, 23, 0.84)',
+    background: 'rgba(9, 14, 24, 0.86)',
     border: '1px solid #334155',
     borderRadius: 10,
     padding: '8px 14px',
@@ -1426,13 +1889,38 @@ const styles: Record<string, React.CSSProperties> = {
     position: 'absolute',
     bottom: 14,
     left: 14,
-    width: 325,
-    background: 'rgba(2, 6, 23, 0.86)',
+    width: 380,
+    background: 'rgba(9, 14, 24, 0.88)',
     border: '1px solid #334155',
-    borderRadius: 10,
-    padding: '12px 14px',
+    borderRadius: 11,
+    padding: '11px 14px',
     color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
+    boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
+  },
+  moduleAlertStack: {
+    position: 'absolute',
+    bottom: 145,
+    left: '50%',
+    transform: 'translateX(-50%)',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    alignItems: 'center',
+    pointerEvents: 'none',
+    zIndex: 25,
+    fontFamily: 'system-ui, sans-serif',
+  },
+  moduleAlertBanner: {
+    border: '1.5px solid',
+    borderRadius: 8,
+    padding: '8px 18px',
+    fontSize: 13,
+    fontWeight: 900,
+    letterSpacing: 0.5,
+    color: '#ffffff',
+    boxShadow: '0 10px 28px rgba(0,0,0,0.65)',
+    whiteSpace: 'nowrap',
   },
   barTrack: {
     width: '100%',
@@ -1443,10 +1931,10 @@ const styles: Record<string, React.CSSProperties> = {
   },
   modulePill: {
     border: '1px solid',
-    borderRadius: 6,
-    padding: '4px 4px',
+    borderRadius: 5,
+    padding: '3px 2px',
     textAlign: 'center',
-    background: 'rgba(15, 23, 42, 0.85)',
+    background: 'rgba(15, 23, 42, 0.9)',
   },
   minimapBox: {
     position: 'absolute',
@@ -1456,7 +1944,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 10,
     overflow: 'hidden',
     boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
-    background: '#0f172a',
+    background: '#0b1320',
     lineHeight: 0,
   },
   badge: {
@@ -1465,25 +1953,25 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 6,
     padding: '3px 8px',
     fontSize: 13,
-    fontWeight: 700,
+    fontWeight: 800,
   },
   lockHint: {
     position: 'absolute',
-    top: 66,
+    top: 64,
     left: '50%',
     transform: 'translateX(-50%)',
-    background: 'rgba(2, 6, 23, 0.88)',
-    border: '1px solid #38bdf8',
+    background: 'rgba(9, 14, 24, 0.9)',
+    border: '1px solid #f59e0b',
     borderRadius: 8,
     padding: '7px 14px',
     fontSize: 12,
-    color: '#e2e8f0',
+    color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
     pointerEvents: 'none',
   },
   combatFeed: {
     position: 'absolute',
-    top: 110,
+    top: 106,
     left: '50%',
     transform: 'translateX(-50%)',
     display: 'flex',
@@ -1494,7 +1982,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: 'system-ui, sans-serif',
   },
   feedPill: {
-    background: 'rgba(2, 6, 23, 0.84)',
+    background: 'rgba(9, 14, 24, 0.86)',
     border: '1px solid rgba(148, 163, 184, 0.3)',
     borderRadius: 6,
     padding: '4px 12px',
@@ -1505,8 +1993,8 @@ const styles: Record<string, React.CSSProperties> = {
     position: 'absolute',
     left: '50%',
     top: '50%',
-    width: 24,
-    height: 24,
+    width: 22,
+    height: 22,
     transform: 'translate(-50%, -50%)',
     border: '1.5px solid rgba(255, 255, 255, 0.82)',
     borderRadius: '50%',
@@ -1519,31 +2007,30 @@ const styles: Record<string, React.CSSProperties> = {
     width: 4,
     height: 4,
     borderRadius: '50%',
-    background: '#ffffff',
-  },
-  gunReticle: {
-    position: 'absolute',
-    width: 34,
-    height: 34,
-    transform: 'translate(-50%, -50%)',
-    border: '2px dashed #4ade80',
-    borderRadius: '50%',
-    pointerEvents: 'none',
   },
   sniperOverlay: {
     position: 'absolute',
     inset: 0,
-    background: 'radial-gradient(circle, transparent 42%, rgba(2, 6, 23, 0.78) 80%)',
+    background: 'radial-gradient(circle, transparent 40%, rgba(2, 6, 23, 0.84) 78%)',
     pointerEvents: 'none',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sniperRing: {
-    width: '55vmin',
-    height: '55vmin',
-    borderRadius: '50%',
-    border: '1px solid rgba(56, 189, 248, 0.45)',
+  sniperBadge: {
+    position: 'absolute',
+    bottom: 24,
+    left: '50%',
+    transform: 'translateX(-50%)',
+    background: 'rgba(9, 14, 24, 0.82)',
+    border: '1px solid #38bdf8',
+    color: '#bae6fd',
+    fontSize: 11,
+    fontWeight: 800,
+    padding: '4px 12px',
+    borderRadius: 6,
+    letterSpacing: 1,
+    fontFamily: 'system-ui, sans-serif',
   },
   classOverlay: {
     position: 'absolute',
@@ -1551,15 +2038,15 @@ const styles: Record<string, React.CSSProperties> = {
     top: '50%',
     left: '50%',
     transform: 'translate(-50%, -50%)',
-    background: 'rgba(2, 6, 23, 0.92)',
+    background: 'rgba(9, 14, 24, 0.94)',
     border: '1px solid #475569',
     borderRadius: 14,
     padding: 22,
     textAlign: 'center',
     color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
-    width: 'min(92vw, 840px)',
-    boxShadow: '0 25px 70px rgba(0,0,0,0.7)',
+    width: 'min(92vw, 860px)',
+    boxShadow: '0 25px 70px rgba(0,0,0,0.75)',
   },
   classGrid: {
     display: 'grid',
@@ -1587,16 +2074,19 @@ const styles: Record<string, React.CSSProperties> = {
   },
   overlayCenter: {
     position: 'absolute',
+    zIndex: 55,
     top: '50%',
     left: '50%',
     transform: 'translate(-50%, -50%)',
-    background: 'rgba(2, 6, 23, 0.92)',
+    background: 'rgba(9, 14, 24, 0.95)',
     border: '1px solid #475569',
     borderRadius: 14,
     padding: 26,
     textAlign: 'center',
     color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
-    minWidth: 340,
+    minWidth: 420,
+    maxWidth: '92vw',
+    boxShadow: '0 25px 70px rgba(0,0,0,0.75)',
   },
 };

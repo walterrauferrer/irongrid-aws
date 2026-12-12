@@ -96,7 +96,10 @@ export function resolveTankCollisions(
 }
 
 export function stepTankMotion(
-  tank: Pick<TankState, 'tankClass' | 'x' | 'z' | 'bodyYaw' | 'turretYaw' | 'barrelPitch' | 'modules'>,
+  tank: Pick<
+    TankState,
+    'tankClass' | 'x' | 'z' | 'speed' | 'bodyYaw' | 'turretYaw' | 'barrelPitch' | 'modules'
+  >,
   input: Pick<PlayerInput, 'throttle' | 'turn' | 'turretYaw' | 'barrelPitch'>,
   dt: number,
   map: MapDefinition = MAPS.fortress,
@@ -109,29 +112,60 @@ export function stepTankMotion(
   let moveMult = 1;
   let turnMult = 1;
   if (tank.modules.tracks === 'broken') {
+    // Broken tracks: COMPLETE immobilization until repaired (auto-repair or [R] kit)!
     moveMult = 0;
     turnMult = 0;
+    tank.speed = 0;
   } else if (tank.modules.tracks === 'damaged') {
-    moveMult *= 0.6;
+    moveMult *= 0.62;
     turnMult *= 0.65;
   }
   if (tank.modules.engine === 'broken') {
-    moveMult *= 0.4;
+    moveMult *= 0.38;
   } else if (tank.modules.engine === 'damaged') {
-    moveMult *= 0.62;
+    moveMult *= 0.65;
   }
 
   const turretMult =
-    tank.modules.turret === 'broken' ? 0.35 : tank.modules.turret === 'damaged' ? 0.55 : 1;
+    tank.modules.turret === 'broken' ? 0.32 : tank.modules.turret === 'damaged' ? 0.58 : 1;
 
+  // Authentic tank hull traverse (slower when stationary vs neutral-steer feel)
   tank.bodyYaw = normalizeAngle(tank.bodyYaw + turn * spec.turnSpeed * turnMult * dt);
 
-  const baseSpeed = throttle >= 0 ? throttle * spec.forwardSpeed : throttle * spec.reverseSpeed;
-  const speed = baseSpeed * moveMult;
-  const nextX = tank.x + Math.sin(tank.bodyYaw) * speed * dt;
-  const nextZ = tank.z + Math.cos(tank.bodyYaw) * speed * dt;
+  // Authentic tank mass & inertia (Lights snappy, Heavies heavy diesel torque!)
+  const targetSpeed =
+    (throttle >= 0 ? throttle * spec.forwardSpeed : throttle * spec.reverseSpeed) * moveMult;
+  const accelRate =
+    tank.tankClass === 'light'
+      ? 24
+      : tank.tankClass === 'heavy'
+        ? 9.5
+        : tank.tankClass === 'td'
+          ? 14.5
+          : 16.5;
+  const decelRate = accelRate * 1.65;
+
+  if (moveMult === 0) {
+    tank.speed = 0;
+  } else {
+    const rate = Math.abs(targetSpeed) > Math.abs(tank.speed) ? accelRate : decelRate;
+    const diff = targetSpeed - tank.speed;
+    const maxStep = rate * dt;
+    if (Math.abs(diff) <= maxStep) {
+      tank.speed = targetSpeed;
+    } else {
+      tank.speed += Math.sign(diff) * maxStep;
+    }
+  }
+
+  const nextX = tank.x + Math.sin(tank.bodyYaw) * tank.speed * dt;
+  const nextZ = tank.z + Math.cos(tank.bodyYaw) * tank.speed * dt;
 
   const resolved = resolveTankCollisions(nextX, nextZ, spec.radius, map);
+  // Dampen speed if ramming into an obstacle or arena wall
+  if (Math.hypot(resolved.x - nextX, resolved.z - nextZ) > 0.02) {
+    tank.speed *= 0.4;
+  }
   tank.x = resolved.x;
   tank.z = resolved.z;
 
@@ -227,7 +261,8 @@ export function resolveArmorImpact(
   const localRight = relX * rightX + relZ * rightZ;
 
   const hitTurret = targetSpec.hasTurret && proj.y > TANK_HULL_HEIGHT;
-  const hitTracks = proj.y <= TANK_TRACKS_HEIGHT && Math.abs(localRight) > targetSpec.radius * 0.48;
+  const hitTracks =
+    proj.y <= TANK_TRACKS_HEIGHT + 0.14 && Math.abs(localRight) > targetSpec.radius * 0.42;
 
   const normForward = localForward / (targetSpec.radius * 1.15);
   const normRight = localRight / (targetSpec.radius * 0.78);

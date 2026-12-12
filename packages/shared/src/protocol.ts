@@ -37,6 +37,7 @@ export interface TankState {
   pendingClass: TankClass;
   x: number;
   z: number;
+  speed: number; // current forward/reverse m/s (with tank inertia)
   bodyYaw: number;
   turretYaw: number;
   barrelPitch: number;
@@ -52,7 +53,9 @@ export interface TankState {
   kills: number;
   deaths: number;
   damageDealt: number;
+  damageBlocked: number;
   bounces: number;
+  flagsCaptured: number;
   isBot: boolean;
 }
 
@@ -120,6 +123,15 @@ export interface HitEvent {
   readonly destroyed?: boolean;
 }
 
+export interface PlayerClassContribution {
+  kills: number;
+  deaths: number;
+  damageDealt: number;
+  damageBlocked: number;
+  bounces: number;
+  flagsCaptured: number;
+}
+
 export interface MatchSummary {
   readonly roomId: string;
   readonly mode: RoomMode;
@@ -137,9 +149,32 @@ export interface MatchSummary {
     readonly kills: number;
     readonly deaths: number;
     readonly damageDealt: number;
+    readonly damageBlocked: number;
     readonly bounces: number;
+    readonly flagsCaptured: number;
+    readonly classStats?: Partial<Record<TankClass, PlayerClassContribution>>;
     readonly isBot: boolean;
   }>;
+}
+
+export type LeaderboardModeFilter = 'all' | GameType;
+export type LeaderboardClassFilter = 'all' | TankClass;
+export type LeaderboardSortBy = 'damage' | 'kills' | 'winRate' | 'flags' | 'bounces' | 'matches';
+
+export interface LeaderboardRow {
+  readonly playerId?: string;
+  readonly callsign: string;
+  readonly wins: number;
+  readonly matches: number;
+  readonly winRate: number;
+  readonly kills: number;
+  readonly deaths: number;
+  readonly kdRatio: number;
+  readonly damageDealt: number;
+  readonly avgDamage: number;
+  readonly damageBlocked: number;
+  readonly bounces: number;
+  readonly flagsCaptured: number;
 }
 
 export type ClientMessage =

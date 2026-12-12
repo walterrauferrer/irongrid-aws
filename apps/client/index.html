@@ -3,7 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>IronGrid — Tanques 3D Online (AWS)</title>
+    <title>IronGrid — Wunderwaffe 3D Tank Battle (AWS)</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100%;
+        background: #020617;
+      }
+      @keyframes irongridPulse {
+        0%, 100% { opacity: 1; filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.9)); }
+        50% { opacity: 0.45; filter: drop-shadow(0 0 2px rgba(239, 68, 68, 0.3)); }
+      }
+      .irongrid-pulse {
+        animation: irongridPulse 0.75s ease-in-out infinite;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

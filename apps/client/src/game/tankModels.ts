@@ -3,15 +3,21 @@ import type { TankClass, Team } from '@irongrid/shared';
 
 export interface BuiltTankRig {
   root: THREE.Group;
+  chassisGroup: THREE.Group; // Rocks with acceleration/braking/recoil suspension!
   turretPivot: THREE.Group;
   barrelPivot: THREE.Group;
   recoilGroup: THREE.Group;
+  trackGroups: THREE.Group[];
+  trackMaterial: THREE.MeshStandardMaterial;
+  primaryMaterial: THREE.MeshStandardMaterial;
+  wheels: THREE.Mesh[];
+  muzzleFlash: THREE.Mesh;
 }
 
 const textureCache = new Map<string, THREE.CanvasTexture>();
 
 function getArmorTexture(team: Team): THREE.CanvasTexture {
-  const key = `armor-${team}`;
+  const key = `armor-v2-${team}`;
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -20,29 +26,48 @@ function getArmorTexture(team: Team): THREE.CanvasTexture {
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  // Base rolled-steel military paint
-  const base = team === 'axis' ? '#58626e' : '#5b6c42';
-  const dark = team === 'axis' ? '#3d4550' : '#43522f';
-  const light = team === 'axis' ? '#707b88' : '#718455';
+  // Authentic WoTB rolled-homogeneous-steel paint with subtle camo streaks
+  const base = team === 'axis' ? '#5c646d' : '#58693f';
+  const camo = team === 'axis' ? '#495059' : '#4a5934';
+  const dark = team === 'axis' ? '#363c44' : '#394627';
+  const light = team === 'axis' ? '#7b8590' : '#768959';
 
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle metallic wear grain & weathering patches
-  for (let i = 0; i < 900; i++) {
+  // Subtle diagonal military camo bands
+  ctx.fillStyle = camo;
+  ctx.globalAlpha = 0.42;
+  ctx.beginPath();
+  ctx.moveTo(0, 40);
+  ctx.lineTo(140, 0);
+  ctx.lineTo(220, 0);
+  ctx.lineTo(0, 120);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(256, 110);
+  ctx.lineTo(110, 256);
+  ctx.lineTo(190, 256);
+  ctx.lineTo(256, 180);
+  ctx.closePath();
+  ctx.fill();
+
+  // Rolled steel scratches & weathering grain
+  for (let i = 0; i < 1100; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
-    const w = 2 + Math.random() * 6;
-    const h = 1 + Math.random() * 4;
+    const w = 2 + Math.random() * 8;
+    const h = 1 + Math.random() * 3;
     ctx.fillStyle = Math.random() > 0.5 ? dark : light;
-    ctx.globalAlpha = 0.08 + Math.random() * 0.08;
+    ctx.globalAlpha = 0.09 + Math.random() * 0.08;
     ctx.fillRect(x, y, w, h);
   }
   ctx.globalAlpha = 1;
 
-  // Welded armor panel seams
+  // Welded armor seams with bevel highlight
   ctx.strokeStyle = dark;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.5;
   ctx.strokeRect(4, 4, 248, 248);
   ctx.beginPath();
   ctx.moveTo(0, 128);
@@ -51,12 +76,22 @@ function getArmorTexture(team: Team): THREE.CanvasTexture {
   ctx.lineTo(128, 256);
   ctx.stroke();
 
-  // Rivets along panel edges
-  ctx.fillStyle = light;
-  for (let p = 16; p < 250; p += 24) {
-    for (const edge of [10, 122, 134, 246]) {
+  ctx.strokeStyle = light;
+  ctx.globalAlpha = 0.3;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(7, 7, 242, 242);
+  ctx.globalAlpha = 1;
+
+  // Rivets along seams
+  for (let p = 18; p < 248; p += 26) {
+    for (const edge of [11, 121, 135, 245]) {
+      ctx.fillStyle = dark;
       ctx.beginPath();
-      ctx.arc(p, edge, 2.2, 0, Math.PI * 2);
+      ctx.arc(p + 1, edge + 1, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = light;
+      ctx.beginPath();
+      ctx.arc(p, edge, 2.0, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -65,6 +100,57 @@ function getArmorTexture(team: Team): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+function getEmblemTexture(team: Team): THREE.CanvasTexture {
+  const key = `emblem-${team}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
+
+  if (team === 'axis') {
+    // Balkenkreuz-style tactical iron cross
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(46, 12, 36, 104);
+    ctx.fillRect(12, 46, 104, 36);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(52, 18, 24, 92);
+    ctx.fillRect(18, 52, 92, 24);
+  } else {
+    // Allied White Tactical Star inside circle
+    ctx.strokeStyle = 'rgba(248,250,252,0.85)';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(64, 64, 48, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a = ((i * 72 - 90) * Math.PI) / 180;
+      const b = (((i * 72 + 36) - 90) * Math.PI) / 180;
+      const rx = 64 + Math.cos(a) * 38;
+      const ry = 64 + Math.sin(a) * 38;
+      const ix = 64 + Math.cos(b) * 16;
+      const iy = 64 + Math.sin(b) * 16;
+      if (i === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+      ctx.lineTo(ix, iy);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   textureCache.set(key, tex);
   return tex;
 }
@@ -95,7 +181,7 @@ function makeSlopedBox(
 }
 
 function addDetailedTracks(
-  root: THREE.Group,
+  parent: THREE.Group,
   hullWidth: number,
   trackLength: number,
   trackHeight: number,
@@ -104,68 +190,78 @@ function addDetailedTracks(
   wheelMat: THREE.Material,
   fenderMat: THREE.Material,
   withSkirts = false
-): void {
-  const trackWidth = 0.56;
+): { trackGroups: THREE.Group[]; wheels: THREE.Mesh[] } {
+  const trackWidth = 0.58;
   const xOffset = hullWidth / 2 + trackWidth * 0.42;
   const wheelRadius = trackHeight * 0.44;
+  const trackGroups: THREE.Group[] = [];
+  const wheels: THREE.Mesh[] = [];
 
   for (const side of [-1, 1]) {
     const sx = side * xOffset;
+    const tg = new THREE.Group();
+    tg.position.set(sx, 0, 0);
 
-    // Upper & lower track belt
+    // Armored tread belt
     const belt = new THREE.Mesh(
       new THREE.BoxGeometry(trackWidth, trackHeight * 0.85, trackLength),
       trackMat
     );
-    belt.position.set(sx, trackHeight * 0.48, 0);
+    belt.position.set(0, trackHeight * 0.48, 0);
     belt.castShadow = true;
     belt.receiveShadow = true;
-    root.add(belt);
+    tg.add(belt);
 
-    // Individual road wheels + drive sprockets (gives real mechanical tank silhouette!)
-    const usableLen = trackLength - wheelRadius * 2.2;
+    // Individual spinning road wheels + lug hub!
+    const usableLen = trackLength - wheelRadius * 2.1;
     for (let i = 0; i < wheelCount; i++) {
       const t = wheelCount === 1 ? 0.5 : i / (wheelCount - 1);
       const wz = -usableLen / 2 + t * usableLen;
       const wheel = new THREE.Mesh(
-        new THREE.CylinderGeometry(wheelRadius, wheelRadius, trackWidth + 0.08, 10),
+        new THREE.CylinderGeometry(wheelRadius, wheelRadius, trackWidth + 0.1, 10),
         wheelMat
       );
       wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(sx, wheelRadius + 0.04, wz);
-      root.add(wheel);
+      wheel.position.set(0, wheelRadius + 0.04, wz);
+      tg.add(wheel);
+      wheels.push(wheel);
     }
 
-    // Overhanging armored mudguard / fender
+    // Overhanging mudguard / fender
     const fender = new THREE.Mesh(
-      new THREE.BoxGeometry(trackWidth + 0.14, 0.1, trackLength + 0.25),
+      new THREE.BoxGeometry(trackWidth + 0.16, 0.1, trackLength + 0.28),
       fenderMat
     );
-    fender.position.set(sx, trackHeight + 0.04, 0);
+    fender.position.set(0, trackHeight + 0.04, 0);
     fender.castShadow = true;
-    root.add(fender);
+    tg.add(fender);
 
-    // Optional German Schürzen spaced side skirts!
     if (withSkirts) {
       const skirt = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, trackHeight * 0.58, trackLength * 0.86),
+        new THREE.BoxGeometry(0.08, trackHeight * 0.58, trackLength * 0.88),
         fenderMat
       );
-      skirt.position.set(sx + side * (trackWidth * 0.56), trackHeight * 0.72, 0);
+      skirt.position.set(side * (trackWidth * 0.56), trackHeight * 0.72, 0);
       skirt.castShadow = true;
-      root.add(skirt);
+      tg.add(skirt);
     }
+
+    parent.add(tg);
+    trackGroups.push(tg);
   }
+
+  return { trackGroups, wheels };
 }
 
 function addHullDetails(
-  root: THREE.Group,
+  parent: THREE.Group,
   width: number,
   topY: number,
   length: number,
   darkMat: THREE.Material,
   metalMat: THREE.Material,
-  accentMat: THREE.Material
+  accentMat: THREE.Material,
+  emblemMat: THREE.Material
 ): void {
   // Rear engine radiator grilles
   for (const gx of [-width * 0.22, width * 0.22]) {
@@ -174,34 +270,44 @@ function addHullDetails(
       darkMat
     );
     grille.position.set(gx, topY + 0.02, -length * 0.32);
-    root.add(grille);
+    parent.add(grille);
   }
 
   // Twin rear exhaust mufflers
   for (const ex of [-width * 0.28, width * 0.28]) {
-    const exhaust = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.12, 0.55, 8),
-      metalMat
-    );
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.58, 8), metalMat);
     exhaust.rotation.x = Math.PI / 2.6;
     exhaust.position.set(ex, topY - 0.12, -length * 0.52);
-    root.add(exhaust);
+    parent.add(exhaust);
   }
 
-  // Front driver visor slit & hull MG barrel
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.12, 0.14), darkMat);
+  // Front driver visor, twin armored headlights & hull MG
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.14), darkMat);
   visor.position.set(-width * 0.2, topY - 0.18, length * 0.42);
-  root.add(visor);
+  parent.add(visor);
 
-  const mg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.55, 6), metalMat);
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+  for (const lx of [-width * 0.38, width * 0.38]) {
+    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.16, 8), lampMat);
+    lamp.rotation.x = Math.PI / 2;
+    lamp.position.set(lx, topY - 0.04, length * 0.46);
+    parent.add(lamp);
+  }
+
+  const mg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.58, 6), metalMat);
   mg.rotation.x = Math.PI / 2;
   mg.position.set(width * 0.22, topY - 0.22, length * 0.46);
-  root.add(mg);
+  parent.add(mg);
 
-  // Subtle tactical faction stripe along hull deck
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, length * 0.38), accentMat);
-  stripe.position.set(0, topY + 0.03, length * 0.12);
-  root.add(stripe);
+  // Subtle tactical faction stripe + side decals
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, length * 0.34), accentMat);
+  stripe.position.set(0, topY + 0.03, length * 0.14);
+  parent.add(stripe);
+
+  const topDecal = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.7), emblemMat);
+  topDecal.rotation.x = -Math.PI / 2;
+  topDecal.position.set(0, topY + 0.04, -length * 0.06);
+  parent.add(topDecal);
 }
 
 function addWhipAntenna(parent: THREE.Object3D, x: number, y: number, z: number, height: number): void {
@@ -215,7 +321,7 @@ function addWhipAntenna(parent: THREE.Object3D, x: number, y: number, z: number,
 
 function addMuzzleBrake(parent: THREE.Object3D, zPos: number, scale: number, mat: THREE.Material): void {
   const body = new THREE.Mesh(
-    new THREE.BoxGeometry(0.38 * scale, 0.3 * scale, 0.52 * scale),
+    new THREE.BoxGeometry(0.38 * scale, 0.3 * scale, 0.54 * scale),
     mat
   );
   body.position.z = zPos;
@@ -223,8 +329,11 @@ function addMuzzleBrake(parent: THREE.Object3D, zPos: number, scale: number, mat
 }
 
 /**
- * Builds 8 detailed low-poly Wunderwaffe 3D tank silhouettes (4 classes x 2 factions)
- * with authentic military proportions (compact Lights, massive Heavies, sloped Mediums/TDs).
+ * Builds 8 detailed pseudo-WoTB Wunderwaffe 3D tank silhouettes:
+ * Light: Kugelblitz / Gyro-Strike
+ * Medium: Panzer-Wurf / T64-Calliope
+ * Heavy: Koloss / Leviathan
+ * TD: Viper / Molot
  */
 export function buildWunderwaffeTank(
   tankClass: TankClass,
@@ -232,33 +341,46 @@ export function buildWunderwaffeTank(
   isSelf: boolean
 ): BuiltTankRig {
   const root = new THREE.Group();
+  const chassisGroup = new THREE.Group();
+  root.add(chassisGroup);
+
   const isAxis = team === 'axis';
   const armorTex = getArmorTexture(team);
+  const emblemTex = getEmblemTexture(team);
 
-  const primaryMat = new THREE.MeshStandardMaterial({
+  const primaryMaterial = new THREE.MeshStandardMaterial({
     map: armorTex,
-    roughness: 0.68,
-    metalness: isAxis ? 0.34 : 0.22,
+    roughness: 0.62,
+    metalness: isAxis ? 0.38 : 0.26,
   });
   const secondaryMat = new THREE.MeshStandardMaterial({
-    color: isAxis ? 0x3b434d : 0x455331,
-    roughness: 0.78,
-    metalness: 0.25,
+    color: isAxis ? 0x3b434d : 0x43512f,
+    roughness: 0.74,
+    metalness: 0.28,
   });
-  const trackMat = new THREE.MeshStandardMaterial({ color: 0x171a20, roughness: 0.94 });
+  const trackMaterial = new THREE.MeshStandardMaterial({
+    color: 0x181c22,
+    roughness: 0.92,
+    metalness: 0.2,
+  });
   const wheelMat = new THREE.MeshStandardMaterial({
-    color: isAxis ? 0x2e353e : 0x38422b,
-    roughness: 0.85,
-    metalness: 0.3,
+    color: isAxis ? 0x2f3741 : 0x39442c,
+    roughness: 0.82,
+    metalness: 0.32,
   });
   const metalMat = new THREE.MeshStandardMaterial({
     color: isAxis ? 0x9aa6b4 : 0x7e8a75,
-    metalness: 0.62,
-    roughness: 0.36,
+    metalness: 0.66,
+    roughness: 0.32,
   });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f141b, roughness: 0.9 });
   const accentMat = new THREE.MeshBasicMaterial({
     color: isAxis ? 0xdc2626 : 0xf1f5f9,
+  });
+  const emblemMat = new THREE.MeshBasicMaterial({
+    map: emblemTex,
+    transparent: true,
+    depthWrite: false,
   });
 
   const turretPivot = new THREE.Group();
@@ -266,47 +388,56 @@ export function buildWunderwaffeTank(
   const recoilGroup = new THREE.Group();
   barrelPivot.add(recoilGroup);
 
+  let trackGroups: THREE.Group[] = [];
+  let wheels: THREE.Mesh[] = [];
+  let muzzleZ = 2.0;
+
   if (tankClass === 'light') {
-    // =========================================================================
-    // LIGHT (Compact ~0.82x scale): Kugelblitz (Axis) / Gyro-Strike (Allies)
-    // =========================================================================
+    // LIGHT (Compact ~0.82x): Kugelblitz / Gyro-Strike
     const hullW = 2.05;
     const hullL = 3.15;
-    const hull = makeSlopedBox(hullW, 0.76, hullL, isAxis ? 0.62 : 0.82, 0.32, primaryMat);
+    const hull = makeSlopedBox(hullW, 0.76, hullL, isAxis ? 0.62 : 0.82, 0.32, primaryMaterial);
     hull.position.y = 0.26;
-    root.add(hull);
-    addDetailedTracks(root, hullW, 3.25, 0.56, 5, trackMat, wheelMat, secondaryMat, isAxis);
-    addHullDetails(root, hullW, 1.02, hullL, darkMat, metalMat, accentMat);
-    addWhipAntenna(root, -0.68, 1.02, -1.1, 1.55);
+    chassisGroup.add(hull);
+    const tracks = addDetailedTracks(
+      chassisGroup,
+      hullW,
+      3.25,
+      0.56,
+      5,
+      trackMaterial,
+      wheelMat,
+      secondaryMat,
+      isAxis
+    );
+    trackGroups = tracks.trackGroups;
+    wheels = tracks.wheels;
+    addHullDetails(chassisGroup, hullW, 1.02, hullL, darkMat, metalMat, accentMat, emblemMat);
+    addWhipAntenna(chassisGroup, -0.68, 1.02, -1.1, 1.55);
 
     turretPivot.position.set(0, 1.04, 0.05);
-    root.add(turretPivot);
+    chassisGroup.add(turretPivot);
 
-    // Armored turret ring collar
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.88, 0.24, 14), secondaryMat);
     collar.position.y = 0.1;
     turretPivot.add(collar);
 
-    // Iconic spherical oscillating turret!
-    const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.76, 18, 14), primaryMat);
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.76, 18, 14), primaryMaterial);
     sphere.position.y = 0.46;
     sphere.scale.set(1.0, 0.9, 1.06);
     sphere.castShadow = true;
     turretPivot.add(sphere);
 
-    // Top hatch & periscope
     const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.12, 10), secondaryMat);
     hatch.position.set(0, 1.14, -0.1);
     turretPivot.add(hatch);
 
     if (isAxis) {
-      // Kugelblitz armored cheek bands
       const band = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.06, 8, 16), secondaryMat);
       band.rotation.x = Math.PI / 2;
       band.position.y = 0.46;
       turretPivot.add(band);
     } else {
-      // Allies Gyro-Strike twin side gyro rangefinder pods
       for (const s of [-0.75, 0.75]) {
         const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.32, 10), secondaryMat);
         pod.rotation.z = Math.PI / 2;
@@ -324,34 +455,48 @@ export function buildWunderwaffeTank(
     barrel.castShadow = true;
     recoilGroup.add(barrel);
 
-    // Flash hider
     const flash = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.24, 8), darkMat);
     flash.rotation.x = Math.PI / 2;
     flash.position.z = 1.88;
     recoilGroup.add(flash);
+    muzzleZ = 2.05;
   } else if (tankClass === 'medium') {
-    // =========================================================================
-    // MEDIUM (Standard 1.0x): Panzer-Wurf E-45 (Axis) / T69-Calliope (Allies)
-    // Sloped hull + unmistakable multi-tube rocket pods!
-    // =========================================================================
+    // MEDIUM (Standard 1.0x): Panzer-Wurf / T64-Calliope
     const hullW = 2.6;
     const hullL = 4.1;
-    const hull = makeSlopedBox(hullW, 0.94, hullL, 1.12, 0.45, primaryMat);
+    const hull = makeSlopedBox(hullW, 0.94, hullL, 1.12, 0.45, primaryMaterial);
     hull.position.y = 0.32;
-    root.add(hull);
-    addDetailedTracks(root, hullW, 4.25, 0.68, 6, trackMat, wheelMat, secondaryMat, isAxis);
-    addHullDetails(root, hullW, 1.26, hullL, darkMat, metalMat, accentMat);
-    addWhipAntenna(root, -0.92, 1.26, -1.5, 1.65);
+    chassisGroup.add(hull);
+    const tracks = addDetailedTracks(
+      chassisGroup,
+      hullW,
+      4.25,
+      0.68,
+      6,
+      trackMaterial,
+      wheelMat,
+      secondaryMat,
+      isAxis
+    );
+    trackGroups = tracks.trackGroups;
+    wheels = tracks.wheels;
+    addHullDetails(chassisGroup, hullW, 1.26, hullL, darkMat, metalMat, accentMat, emblemMat);
+    addWhipAntenna(chassisGroup, -0.92, 1.26, -1.5, 1.65);
 
     turretPivot.position.set(0, 1.26, -0.2);
-    root.add(turretPivot);
+    chassisGroup.add(turretPivot);
 
-    // Sloped faceted turret
-    const turret = makeSlopedBox(1.85, 0.78, 2.25, isAxis ? 0.52 : 0.72, 0.35, primaryMat);
-    turret.position.y = 0;
+    const turret = makeSlopedBox(1.85, 0.78, 2.25, isAxis ? 0.52 : 0.72, 0.35, primaryMaterial);
     turretPivot.add(turret);
 
-    // Commander cupola + turret cheek mantlet
+    // Side turret decals
+    for (const s of [-1, 1]) {
+      const dec = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.54), emblemMat);
+      dec.rotation.y = (s * Math.PI) / 2;
+      dec.position.set(s * 0.95, 0.4, -0.15);
+      turretPivot.add(dec);
+    }
+
     const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.24, 10), secondaryMat);
     cupola.position.set(-0.4, 0.88, -0.4);
     turretPivot.add(cupola);
@@ -360,16 +505,15 @@ export function buildWunderwaffeTank(
     mantlet.position.set(0, 0.4, 0.95);
     turretPivot.add(mantlet);
 
-    // Detailed Multi-Tube Rocket Pods!
-    const tubeMat = new THREE.MeshStandardMaterial({ color: 0x2b3440, metalness: 0.55, roughness: 0.4 });
+    const tubeMat = new THREE.MeshStandardMaterial({ color: 0x2b3440, metalness: 0.58, roughness: 0.38 });
     const warheadMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
 
     if (isAxis) {
-      // Panzer-Wurf E-45: twin 6-tube Nebelwerfer rocket pods flanking the turret!
+      // Panzer-Wurf: twin 6-tube Nebelwerfer rocket pods
       for (const side of [-1, 1]) {
         const podGroup = new THREE.Group();
         podGroup.position.set(side * 1.24, 0.52, -0.1);
-        podGroup.rotation.x = -0.14; // slight upward launch angle
+        podGroup.rotation.x = -0.14;
 
         const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.55), secondaryMat);
         bracket.position.set(-side * 0.22, -0.14, 0);
@@ -378,7 +522,6 @@ export function buildWunderwaffeTank(
         const frame = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.46, 1.18), secondaryMat);
         podGroup.add(frame);
 
-        // 6 individual rocket tubes (3x2 grid)
         for (const r of [-0.11, 0.11]) {
           for (const c of [-0.16, 0, 0.16]) {
             const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 1.32, 8), tubeMat);
@@ -395,7 +538,7 @@ export function buildWunderwaffeTank(
         turretPivot.add(podGroup);
       }
     } else {
-      // T69-Calliope: iconic overhead multi-row Calliope launcher rack above the turret!
+      // T64-Calliope: overhead 12-tube Calliope launcher rack
       for (const side of [-0.72, 0.72]) {
         const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.68, 0.14), secondaryMat);
         strut.position.set(side, 0.96, -0.05);
@@ -408,7 +551,6 @@ export function buildWunderwaffeTank(
       housing.castShadow = true;
       rack.add(housing);
 
-      // 12 visible rocket tubes (6 across x 2 rows)
       for (const row of [-0.12, 0.12]) {
         for (let i = 0; i < 6; i++) {
           const cx = -0.7 + i * 0.28;
@@ -434,72 +576,70 @@ export function buildWunderwaffeTank(
     barrel.castShadow = true;
     recoilGroup.add(barrel);
     addMuzzleBrake(recoilGroup, 2.86, 0.85, secondaryMat);
+    muzzleZ = 3.15;
   } else if (tankClass === 'heavy') {
-    // =========================================================================
-    // HEAVY (MASSIVE ~1.34x scale!): VK-45P Koloss (Axis) / TOG-W Leviathan (Allies)
-    // Flat boxy vertical steel armor + forward-mounted turret + huge cannon!
-    // =========================================================================
+    // HEAVY (Massive ~1.34x): Koloss / Leviathan
     const hullW = isAxis ? 3.55 : 3.35;
-    const hullL = isAxis ? 5.35 : 6.15; // TOG-W Leviathan massive landship length!
+    const hullL = isAxis ? 5.35 : 6.15;
     const hullH = 1.36;
 
-    // Boxy vertical steel hull (authentic Tiger P / TOG II silhouette!)
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(hullW, hullH, hullL), primaryMat);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(hullW, hullH, hullL), primaryMaterial);
     hull.position.y = 1.06;
     hull.castShadow = true;
     hull.receiveShadow = true;
-    root.add(hull);
+    chassisGroup.add(hull);
 
-    // Lower front glacis step plate
-    const frontStep = new THREE.Mesh(
-      new THREE.BoxGeometry(hullW - 0.1, 0.55, 0.6),
-      secondaryMat
-    );
+    const frontStep = new THREE.Mesh(new THREE.BoxGeometry(hullW - 0.1, 0.55, 0.6), secondaryMat);
     frontStep.position.set(0, 0.72, hullL / 2 + 0.22);
     frontStep.rotation.x = 0.35;
-    root.add(frontStep);
+    chassisGroup.add(frontStep);
 
-    addDetailedTracks(
-      root,
+    const tracks = addDetailedTracks(
+      chassisGroup,
       hullW,
       hullL + 0.35,
       0.92,
       isAxis ? 7 : 8,
-      trackMat,
+      trackMaterial,
       wheelMat,
       secondaryMat,
       true
     );
-    addHullDetails(root, hullW, 1.74, hullL, darkMat, metalMat, accentMat);
-    addWhipAntenna(root, 1.35, 1.74, -hullL * 0.35, 2.1);
+    trackGroups = tracks.trackGroups;
+    wheels = tracks.wheels;
+    addHullDetails(chassisGroup, hullW, 1.74, hullL, darkMat, metalMat, accentMat, emblemMat);
+    addWhipAntenna(chassisGroup, 1.35, 1.74, -hullL * 0.35, 2.1);
 
     if (!isAxis) {
-      // TOG-W Leviathan external rear fuel drums & side hatches
       for (const side of [-1, 1]) {
         const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.95, 10), secondaryMat);
         drum.rotation.z = Math.PI / 2;
         drum.position.set(side * 0.85, 1.55, -hullL / 2 - 0.32);
-        root.add(drum);
+        chassisGroup.add(drum);
       }
     }
 
-    // Forward-mounted massive turret!
     turretPivot.position.set(0, 1.74, isAxis ? 0.85 : 1.15);
-    root.add(turretPivot);
+    chassisGroup.add(turretPivot);
 
     const turretW = isAxis ? 2.6 : 2.45;
     const turretL = isAxis ? 2.75 : 2.65;
-    const turret = new THREE.Mesh(new THREE.BoxGeometry(turretW, 1.14, turretL), primaryMat);
+    const turret = new THREE.Mesh(new THREE.BoxGeometry(turretW, 1.14, turretL), primaryMaterial);
     turret.position.y = 0.57;
     turret.castShadow = true;
     turretPivot.add(turret);
 
-    // Rear turret bustle stowage bin
+    for (const s of [-1, 1]) {
+      const dec = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.75), emblemMat);
+      dec.rotation.y = (s * Math.PI) / 2;
+      dec.position.set(s * (turretW / 2 + 0.02), 0.6, 0);
+      turretPivot.add(dec);
+    }
+
     const bustle = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.65, 0.62), secondaryMat);
     bustle.position.set(0, 0.64, -turretL / 2 - 0.26);
     turretPivot.add(bustle);
 
-    // Heavy commander cupola + thick gun mantlet
     const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.32, 12), secondaryMat);
     cupola.position.set(-0.62, 1.24, -0.45);
     turretPivot.add(cupola);
@@ -511,7 +651,6 @@ export function buildWunderwaffeTank(
     barrelPivot.position.set(0, 0.58, turretL / 2 + 0.32);
     turretPivot.add(barrelPivot);
 
-    // Towering 128mm / 120mm heavy cannon!
     const barrelBase = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 1.0, 12), secondaryMat);
     barrelBase.rotation.x = Math.PI / 2;
     barrelBase.position.z = 0.45;
@@ -523,20 +662,30 @@ export function buildWunderwaffeTank(
     barrel.castShadow = true;
     recoilGroup.add(barrel);
     addMuzzleBrake(recoilGroup, 3.92, 1.35, secondaryMat);
+    muzzleZ = 4.3;
   } else {
-    // =========================================================================
-    // TD (Low, wide, sloped, NO TURRET!): StuG-X Viper (Axis) / SU-85X Molot (Allies)
-    // =========================================================================
+    // TD (Low, sloped, turretless): Viper / Molot
     const hullW = 2.85;
     const hullL = 4.35;
     const lowerHull = makeSlopedBox(hullW, 0.7, hullL, 0.95, 0.45, secondaryMat);
     lowerHull.position.y = 0.28;
-    root.add(lowerHull);
+    chassisGroup.add(lowerHull);
 
-    addDetailedTracks(root, hullW, 4.45, 0.68, 6, trackMat, wheelMat, secondaryMat, isAxis);
-    addHullDetails(root, hullW, 0.98, hullL, darkMat, metalMat, accentMat);
+    const tracks = addDetailedTracks(
+      chassisGroup,
+      hullW,
+      4.45,
+      0.68,
+      6,
+      trackMaterial,
+      wheelMat,
+      secondaryMat,
+      isAxis
+    );
+    trackGroups = tracks.trackGroups;
+    wheels = tracks.wheels;
+    addHullDetails(chassisGroup, hullW, 0.98, hullL, darkMat, metalMat, accentMat, emblemMat);
 
-    // Fixed sloped armored casemate superstructure (zero turret!)
     const casemateW = isAxis ? 2.52 : 2.62;
     const casemateL = isAxis ? 2.75 : 3.05;
     const casemate = makeSlopedBox(
@@ -545,25 +694,29 @@ export function buildWunderwaffeTank(
       casemateL,
       isAxis ? 0.95 : 1.32,
       0.42,
-      primaryMat
+      primaryMaterial
     );
     casemate.position.set(0, 0.96, isAxis ? -0.15 : 0.1);
-    root.add(casemate);
+    chassisGroup.add(casemate);
 
-    // Commander periscope cupola on roof
+    for (const s of [-1, 1]) {
+      const dec = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6), emblemMat);
+      dec.rotation.y = (s * Math.PI) / 2;
+      dec.position.set(s * (casemateW / 2 + 0.03), 1.38, -0.1);
+      chassisGroup.add(dec);
+    }
+
     const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 0.22, 10), secondaryMat);
     cupola.position.set(isAxis ? -0.58 : 0.58, 1.9, -0.55);
-    root.add(cupola);
-    addWhipAntenna(root, 0.95, 1.82, -1.05, 1.65);
+    chassisGroup.add(cupola);
+    addWhipAntenna(chassisGroup, 0.95, 1.82, -1.05, 1.65);
 
     if (isAxis) {
-      // StuG-X spare track links bolted across front glacis!
-      const spareTracks = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 0.42), trackMat);
+      const spareTracks = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 0.42), trackMaterial);
       spareTracks.position.set(0, 0.95, 1.72);
       spareTracks.rotation.x = 0.52;
-      root.add(spareTracks);
+      chassisGroup.add(spareTracks);
     } else {
-      // SU-85X cylindrical Soviet side fuel drums!
       for (const side of [-1, 1]) {
         const tankDrum = new THREE.Mesh(
           new THREE.CylinderGeometry(0.22, 0.22, 1.25, 10),
@@ -571,18 +724,15 @@ export function buildWunderwaffeTank(
         );
         tankDrum.rotation.x = Math.PI / 2;
         tankDrum.position.set(side * (hullW / 2 + 0.08), 1.18, -0.75);
-        root.add(tankDrum);
+        chassisGroup.add(tankDrum);
       }
     }
 
-    // Fixed front gun mount pivot (traverses +/- 14 deg horizontally!)
     turretPivot.position.set(0, 1.4, 1.15);
-    root.add(turretPivot);
+    chassisGroup.add(turretPivot);
 
     const mantlet = new THREE.Mesh(
-      isAxis
-        ? new THREE.BoxGeometry(1.05, 0.62, 0.52)
-        : new THREE.SphereGeometry(0.48, 14, 10),
+      isAxis ? new THREE.BoxGeometry(1.05, 0.62, 0.52) : new THREE.SphereGeometry(0.48, 14, 10),
       secondaryMat
     );
     turretPivot.add(mantlet);
@@ -590,25 +740,44 @@ export function buildWunderwaffeTank(
     barrelPivot.position.set(0, 0, 0.28);
     turretPivot.add(barrelPivot);
 
-    // Ultra-long high-velocity 105mm/122mm sniper cannon!
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 4.05, 14), metalMat);
     barrel.rotation.x = Math.PI / 2;
     barrel.position.z = 2.02;
     barrel.castShadow = true;
     recoilGroup.add(barrel);
     addMuzzleBrake(recoilGroup, 4.04, 1.05, secondaryMat);
+    muzzleZ = 4.35;
   }
 
-  // Subtle front marker indicator on self tank
+  // Brief bright muzzle flash cone at gun tip
+  const muzzleFlash = new THREE.Mesh(
+    new THREE.SphereGeometry(tankClass === 'heavy' ? 0.72 : tankClass === 'light' ? 0.35 : 0.52, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 })
+  );
+  muzzleFlash.position.z = muzzleZ;
+  muzzleFlash.visible = false;
+  recoilGroup.add(muzzleFlash);
+
   if (isSelf) {
     const zFront = tankClass === 'heavy' ? 2.85 : tankClass === 'light' ? 1.6 : 2.15;
     const marker = new THREE.Mesh(
-      new THREE.BoxGeometry(0.95, 0.1, 0.1),
+      new THREE.BoxGeometry(0.85, 0.07, 0.08),
       new THREE.MeshBasicMaterial({ color: 0xfef08a })
     );
-    marker.position.set(0, 0.95, zFront);
-    root.add(marker);
+    marker.position.set(0, 0.96, zFront);
+    chassisGroup.add(marker);
   }
 
-  return { root, turretPivot, barrelPivot, recoilGroup };
+  return {
+    root,
+    chassisGroup,
+    turretPivot,
+    barrelPivot,
+    recoilGroup,
+    trackGroups,
+    trackMaterial,
+    primaryMaterial,
+    wheels,
+    muzzleFlash,
+  };
 }

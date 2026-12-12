@@ -26,6 +26,7 @@ import {
   TANK_CLASSES,
   TICK_DT,
   TICK_RATE,
+  TRACKS_BROKEN_REPAIR_SECONDS,
   clamp,
   createHealthyModules,
   getEffectiveTankSpec,
@@ -41,6 +42,7 @@ import {
   type MapId,
   type MatchSummary,
   type ModuleName,
+  type PlayerClassContribution,
   type PlayerInput,
   type ProjectileState,
   type RoomMode,
@@ -76,8 +78,8 @@ const DEFAULT_INPUT: PlayerInput = {
   repair: false,
 };
 
-const ALLIES_BOT_NAMES = ['T69-Bravo', 'TOG-King', 'Molot-7', 'Gyro-Fox', 'Sherman-X', 'Cromwell-2', 'Patton-9'];
-const AXIS_BOT_NAMES = ['Kugel-01', 'E45-Wurf', 'Koloss-P', 'Viper-X', 'Panther-4', 'Sturm-8', 'Maus-V2'];
+const ALLIES_BOT_NAMES = ['T64-Bravo', 'Leviathan-1', 'Molot-7', 'Gyro-Fox', 'Calliope-X', 'Molot-2', 'Leviathan-9'];
+const AXIS_BOT_NAMES = ['Kugel-01', 'Wurf-45', 'Koloss-1', 'Viper-X', 'Koloss-4', 'Viper-8', 'Kugel-V2'];
 const CLASS_ROTATION: readonly TankClass[] = ['medium', 'heavy', 'td', 'light'];
 
 export function maxPerTeamForMode(mode: RoomMode): number {
@@ -111,6 +113,10 @@ export class GameRoom {
   private readonly inputs = new Map<string, PlayerInput>();
   private readonly botLanes = new Map<string, number>();
   private readonly rocketSalvos = new Map<string, PendingRocketSalvo>();
+  private readonly playerClassStats = new Map<
+    string,
+    Partial<Record<TankClass, PlayerClassContribution>>
+  >();
   private readonly flags: FlagState[];
   private projectiles: ProjectileState[] = [];
 
@@ -312,6 +318,7 @@ export class GameRoom {
       pendingClass: tankClass,
       x: spawn.x,
       z: spawn.z,
+      speed: 0,
       bodyYaw: spawn.yaw,
       turretYaw: spawn.yaw,
       barrelPitch: 0,
@@ -327,15 +334,39 @@ export class GameRoom {
       kills: 0,
       deaths: 0,
       damageDealt: 0,
+      damageBlocked: 0,
       bounces: 0,
+      flagsCaptured: 0,
       isBot,
     };
+  }
+
+  private getOrCreateClassStat(tank: TankState): PlayerClassContribution {
+    let map = this.playerClassStats.get(tank.id);
+    if (!map) {
+      map = {};
+      this.playerClassStats.set(tank.id, map);
+    }
+    let entry = map[tank.tankClass];
+    if (!entry) {
+      entry = {
+        kills: 0,
+        deaths: 0,
+        damageDealt: 0,
+        damageBlocked: 0,
+        bounces: 0,
+        flagsCaptured: 0,
+      };
+      map[tank.tankClass] = entry;
+    }
+    return entry;
   }
 
   private applyClassToTank(tank: TankState, tankClass: TankClass): void {
     const spec = getEffectiveTankSpec(tankClass, getBalanceConfig());
     tank.tankClass = tankClass;
     tank.pendingClass = tankClass;
+    tank.speed = 0;
     tank.maxHp = spec.maxHp;
     tank.hp = spec.maxHp;
     tank.reloadTotal = spec.reloadSeconds;
@@ -344,6 +375,7 @@ export class GameRoom {
     tank.turretYaw = tank.bodyYaw;
     tank.barrelPitch = 0;
     tank.modules = createHealthyModules();
+    this.getOrCreateClassStat(tank);
   }
 
   private ensureBotsFilled(): void {
@@ -505,8 +537,10 @@ export class GameRoom {
   private applyModuleDamage(tank: TankState, mod: ModuleName, severe: boolean): void {
     const m = tank.modules;
     if (mod === 'tracks') {
-      m.tracks = severe || m.tracks === 'damaged' ? 'broken' : 'damaged';
-      m.tracksTimer = m.tracks === 'broken' ? 3.8 : MODULE_AUTO_REPAIR_SECONDS;
+      // Hitting tracks breaks them immediately -> TOTAL immobilization until repaired!
+      m.tracks = 'broken';
+      m.tracksTimer = TRACKS_BROKEN_REPAIR_SECONDS;
+      tank.speed = 0;
     } else if (mod === 'engine') {
       m.engine = severe || m.engine === 'damaged' ? 'broken' : 'damaged';
       m.engineTimer = MODULE_AUTO_REPAIR_SECONDS;
@@ -590,16 +624,19 @@ export class GameRoom {
     if (this.gameType !== 'capture' || this.status !== 'playing') return;
 
     for (const flag of this.flags) {
-      let alliesIn = 0;
-      let axisIn = 0;
+      const prevOwner = flag.owner;
+      const alliesTanksIn: TankState[] = [];
+      const axisTanksIn: TankState[] = [];
       for (const t of tankList) {
         if (!t.alive) continue;
         const d = Math.hypot(t.x - flag.x, t.z - flag.z);
         if (d <= flag.radius) {
-          if (t.team === 'allies') alliesIn++;
-          else axisIn++;
+          if (t.team === 'allies') alliesTanksIn.push(t);
+          else axisTanksIn.push(t);
         }
       }
+      const alliesIn = alliesTanksIn.length;
+      const axisIn = axisTanksIn.length;
 
       flag.contested = alliesIn > 0 && axisIn > 0;
       if (!flag.contested) {
@@ -619,6 +656,15 @@ export class GameRoom {
           );
           if (flag.captureProgress <= -1) flag.owner = 'axis';
           else if (flag.captureProgress < 0 && flag.owner === 'allies') flag.owner = null;
+        }
+      }
+
+      // Credit flag capture to every tank inside the zone when ownership flips!
+      if (flag.owner && flag.owner !== prevOwner) {
+        const capturers = flag.owner === 'allies' ? alliesTanksIn : axisTanksIn;
+        for (const ct of capturers) {
+          ct.flagsCaptured += 1;
+          this.getOrCreateClassStat(ct).flagsCaptured += 1;
         }
       }
 
@@ -756,6 +802,10 @@ export class GameRoom {
 
           if (armor.outcome === 'ricochet') {
             target.bounces += 1;
+            target.damageBlocked += proj.damage;
+            const tStat = this.getOrCreateClassStat(target);
+            tStat.bounces += 1;
+            tStat.damageBlocked += proj.damage;
             proj.bounced = true;
             proj.vx = armor.ricochetVx ?? -proj.vx * 0.5;
             proj.vy = armor.ricochetVy ?? 8;
@@ -785,6 +835,10 @@ export class GameRoom {
 
           if (armor.outcome === 'non_pen') {
             target.bounces += 1;
+            target.damageBlocked += proj.damage;
+            const tStat = this.getOrCreateClassStat(target);
+            tStat.bounces += 1;
+            tStat.damageBlocked += proj.damage;
             events.push({
               projectileId: proj.id,
               projectileKind: proj.kind,
@@ -803,6 +857,8 @@ export class GameRoom {
           }
 
           if (armor.outcome === 'absorbed') {
+            target.damageBlocked += proj.damage;
+            this.getOrCreateClassStat(target).damageBlocked += proj.damage;
             if (armor.damagedModule) {
               this.applyModuleDamage(target, armor.damagedModule, true);
             }
@@ -830,15 +886,23 @@ export class GameRoom {
             this.applyModuleDamage(target, armor.damagedModule, armor.outcome === 'critical');
           }
           const attacker = this.tanks.get(proj.ownerId);
-          if (attacker) attacker.damageDealt += armor.damage;
+          if (attacker) {
+            attacker.damageDealt += armor.damage;
+            this.getOrCreateClassStat(attacker).damageDealt += armor.damage;
+          }
 
           const destroyed = target.hp <= 0;
           if (destroyed) {
             target.alive = false;
+            target.speed = 0;
             target.deaths += 1;
+            this.getOrCreateClassStat(target).deaths += 1;
             target.respawnRemaining = RESPAWN_SECONDS;
             this.rocketSalvos.delete(target.id);
-            if (attacker) attacker.kills += 1;
+            if (attacker) {
+              attacker.kills += 1;
+              this.getOrCreateClassStat(attacker).kills += 1;
+            }
 
             const pts = this.gameType === 'capture' ? CAPTURE_KILL_BONUS : 1;
             if (proj.team === 'allies') this.alliesScore += pts;
@@ -931,7 +995,10 @@ export class GameRoom {
         kills: t.kills,
         deaths: t.deaths,
         damageDealt: t.damageDealt,
+        damageBlocked: t.damageBlocked,
         bounces: t.bounces,
+        flagsCaptured: t.flagsCaptured,
+        classStats: this.playerClassStats.get(t.id),
         isBot: t.isBot,
       })),
     };
