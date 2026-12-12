@@ -1,0 +1,25 @@
+{
+  "name": "irongrid-aws",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/shared",
+    "apps/game-server",
+    "apps/api",
+    "apps/client",
+    "infra"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@irongrid/shared",
+    "build:server": "npm run build --workspace=@irongrid/game-server",
+    "build:client": "npm run build --workspace=@irongrid/client",
+    "build:api": "npm run build --workspace=@irongrid/api",
+    "build": "npm run build:shared && npm run build:server && npm run build:api && npm run build:client",
+    "dev:server": "npm run dev --workspace=@irongrid/game-server",
+    "dev:client": "npm run dev --workspace=@irongrid/client",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
