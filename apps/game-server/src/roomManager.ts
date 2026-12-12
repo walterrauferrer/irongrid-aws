@@ -1,0 +1,132 @@
+import crypto from 'node:crypto';
+import type { WebSocket } from 'ws';
+import type { RoomSummary, ServerMessage, Team } from '@irongrid/shared';
+import { GameRoom, type ConnectedPlayer } from './gameRoom.js';
+
+export class RoomManager {
+  private readonly rooms = new Map<string, GameRoom>();
+  private readonly playerRoom = new Map<string, string>();
+  private readonly lobbyListeners = new Set<WebSocket>();
+  private readonly cleanupHandle: ReturnType<typeof setInterval>;
+
+  constructor() {
+    this.cleanupHandle = setInterval(() => this.cleanupEmptyRooms(), 10_000);
+  }
+
+  public addLobbyListener(ws: WebSocket): void {
+    this.lobbyListeners.add(ws);
+  }
+
+  public removeLobbyListener(ws: WebSocket): void {
+    this.lobbyListeners.delete(ws);
+  }
+
+  public listRooms(): RoomSummary[] {
+    return [...this.rooms.values()]
+      .filter((r) => r.status !== 'finished')
+      .map((r) => r.getSummary())
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  public getStats(): { rooms: number; players: number } {
+    let players = 0;
+    for (const r of this.rooms.values()) {
+      players += r.humanCount;
+    }
+    return { rooms: this.rooms.size, players };
+  }
+
+  public createRoom(
+    name: string,
+    creator: ConnectedPlayer,
+    options?: { maxPerTeam?: number; withBot?: boolean }
+  ): { room: GameRoom; team: Team } | null {
+    this.leaveCurrentRoom(creator.id);
+
+    const roomId = `room-${crypto.randomBytes(3).toString('hex')}`;
+    const cleanName = (name || 'Batalla 1v1').trim().slice(0, 32);
+    const maxPerTeam = options?.maxPerTeam ?? 1;
+    const withBot = Boolean(options?.withBot);
+
+    const room = new GameRoom(roomId, cleanName, maxPerTeam, withBot, () => {
+      this.broadcastRooms();
+    });
+    this.rooms.set(roomId, room);
+
+    const team = room.addPlayer(creator);
+    if (!team) {
+      room.dispose();
+      this.rooms.delete(roomId);
+      return null;
+    }
+
+    this.playerRoom.set(creator.id, roomId);
+    this.broadcastRooms();
+    return { room, team };
+  }
+
+  public joinRoom(
+    roomId: string,
+    player: ConnectedPlayer
+  ): { room: GameRoom; team: Team } | null {
+    const room = this.rooms.get(roomId);
+    if (!room) return null;
+
+    this.leaveCurrentRoom(player.id);
+    const team = room.addPlayer(player);
+    if (!team) return null;
+
+    this.playerRoom.set(player.id, roomId);
+    this.broadcastRooms();
+    return { room, team };
+  }
+
+  public getPlayerRoom(playerId: string): GameRoom | undefined {
+    const roomId = this.playerRoom.get(playerId);
+    return roomId ? this.rooms.get(roomId) : undefined;
+  }
+
+  public leaveCurrentRoom(playerId: string): void {
+    const roomId = this.playerRoom.get(playerId);
+    if (!roomId) return;
+    const room = this.rooms.get(roomId);
+    if (room) {
+      room.removePlayer(playerId);
+    }
+    this.playerRoom.delete(playerId);
+    this.broadcastRooms();
+  }
+
+  public disposeAll(): void {
+    clearInterval(this.cleanupHandle);
+    for (const room of this.rooms.values()) {
+      room.dispose();
+    }
+    this.rooms.clear();
+  }
+
+  private cleanupEmptyRooms(): void {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, room] of this.rooms.entries()) {
+      if (room.isEmptyForTooLong(now) || (room.status === 'finished' && room.humanCount === 0)) {
+        room.dispose();
+        this.rooms.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.broadcastRooms();
+    }
+  }
+
+  private broadcastRooms(): void {
+    const msg: ServerMessage = { type: 'rooms_list', rooms: this.listRooms() };
+    const payload = JSON.stringify(msg);
+    for (const ws of this.lobbyListeners) {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(payload);
+      }
+    }
+  }
+}
