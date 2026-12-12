@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import type { RoomSummary, ServerMessage, Team } from '@irongrid/shared';
+import type { RoomMode, RoomSummary, ServerMessage, Team } from '@irongrid/shared';
 import { GameRoom, type ConnectedPlayer } from './gameRoom.js';
 
 export class RoomManager {
@@ -39,16 +39,16 @@ export class RoomManager {
   public createRoom(
     name: string,
     creator: ConnectedPlayer,
-    options?: { maxPerTeam?: number; withBot?: boolean }
+    options?: { mode?: RoomMode; fillBots?: boolean }
   ): { room: GameRoom; team: Team } | null {
     this.leaveCurrentRoom(creator.id);
 
+    const mode: RoomMode = options?.mode ?? '2v2';
+    const fillBots = options?.fillBots ?? true;
     const roomId = `room-${crypto.randomBytes(3).toString('hex')}`;
-    const cleanName = (name || 'Batalla 1v1').trim().slice(0, 32);
-    const maxPerTeam = options?.maxPerTeam ?? 1;
-    const withBot = Boolean(options?.withBot);
+    const cleanName = (name || `Arena ${mode.toUpperCase()}`).trim().slice(0, 32);
 
-    const room = new GameRoom(roomId, cleanName, maxPerTeam, withBot, () => {
+    const room = new GameRoom(roomId, cleanName, mode, fillBots, () => {
       this.broadcastRooms();
     });
     this.rooms.set(roomId, room);
