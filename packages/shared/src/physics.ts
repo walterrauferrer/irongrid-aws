@@ -8,6 +8,8 @@ import {
   TANK_HEIGHT,
   TANK_HULL_HEIGHT,
   TANK_TRACKS_HEIGHT,
+  getEffectiveTankSpec,
+  type GameBalanceConfig,
   type MapDefinition,
   type Obstacle,
 } from './constants.js';
@@ -97,9 +99,10 @@ export function stepTankMotion(
   tank: Pick<TankState, 'tankClass' | 'x' | 'z' | 'bodyYaw' | 'turretYaw' | 'barrelPitch' | 'modules'>,
   input: Pick<PlayerInput, 'throttle' | 'turn' | 'turretYaw' | 'barrelPitch'>,
   dt: number,
-  map: MapDefinition = MAPS.fortress
+  map: MapDefinition = MAPS.fortress,
+  balance?: GameBalanceConfig
 ): void {
-  const spec = TANK_CLASSES[tank.tankClass];
+  const spec = getEffectiveTankSpec(tank.tankClass, balance);
   const throttle = clamp(input.throttle, -1, 1);
   const turn = clamp(input.turn, -1, 1);
 
@@ -202,8 +205,12 @@ export interface ArmorResolution {
 /**
  * Class-aware Wunderwaffe armor, slope-based ricochet, track absorption & module damage.
  */
-export function resolveArmorImpact(proj: ProjectileState, target: TankState): ArmorResolution {
-  const targetSpec = TANK_CLASSES[target.tankClass];
+export function resolveArmorImpact(
+  proj: ProjectileState,
+  target: TankState,
+  balance?: GameBalanceConfig
+): ArmorResolution {
+  const targetSpec = getEffectiveTankSpec(target.tankClass, balance);
 
   const horizSpeed = Math.hypot(proj.vx, proj.vz) || 1;
   const inX = -proj.vx / horizSpeed;

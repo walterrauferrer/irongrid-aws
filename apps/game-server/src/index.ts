@@ -4,6 +4,13 @@ import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import type { ClientMessage, ServerMessage } from '@irongrid/shared';
+import {
+  getBalanceConfig,
+  isAdminEmail,
+  loadBalanceConfig,
+  resetBalanceConfig,
+  saveBalanceConfig,
+} from './configStore.js';
 import { RoomManager } from './roomManager.js';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -120,7 +127,22 @@ interface SessionContext {
   callsign: string;
 }
 
+const activeSessions = new Map<WebSocket, SessionContext>();
+
+function broadcastBalanceUpdate(notice?: string): void {
+  const cfg = getBalanceConfig();
+  for (const [clientWs, clientCtx] of activeSessions.entries()) {
+    send(clientWs, {
+      type: 'balance_updated',
+      balanceConfig: cfg,
+      isAdmin: isAdminEmail(clientCtx.email),
+      notice,
+    });
+  }
+}
+
 wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
+  activeSessions.set(ws, ctx);
   roomManager.addLobbyListener(ws);
 
   send(ws, {
@@ -128,6 +150,8 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
     playerId: ctx.playerId,
     email: ctx.email,
     callsign: ctx.callsign,
+    isAdmin: isAdminEmail(ctx.email),
+    balanceConfig: getBalanceConfig(),
     rooms: roomManager.listRooms(),
   });
 
@@ -221,19 +245,50 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
         }
         break;
       }
+
+      case 'admin_save_config': {
+        if (!isAdminEmail(ctx.email)) {
+          send(ws, { type: 'error', message: 'No autorizado: se requieren permisos de administrador.' });
+          return;
+        }
+        void saveBalanceConfig(msg.config, ctx.email)
+          .then(() => broadcastBalanceUpdate('Configuración de balanceo guardada y aplicada en vivo.'))
+          .catch((err) => {
+            console.error('[admin] Failed to save config:', err);
+            send(ws, { type: 'error', message: 'Error al guardar la configuración.' });
+          });
+        break;
+      }
+
+      case 'admin_reset_config': {
+        if (!isAdminEmail(ctx.email)) {
+          send(ws, { type: 'error', message: 'No autorizado: se requieren permisos de administrador.' });
+          return;
+        }
+        void resetBalanceConfig(ctx.email)
+          .then(() => broadcastBalanceUpdate('Parámetros de tanques restablecidos a valores por defecto.'))
+          .catch((err) => {
+            console.error('[admin] Failed to reset config:', err);
+            send(ws, { type: 'error', message: 'Error al restablecer la configuración.' });
+          });
+        break;
+      }
     }
   });
 
   ws.on('close', () => {
+    activeSessions.delete(ws);
     roomManager.removeLobbyListener(ws);
     roomManager.leaveCurrentRoom(ctx.playerId);
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(
-    `[irongrid-game-server] Listening on :${PORT} (auth=${jwtVerifier ? 'cognito' : 'dev-local'})`
-  );
+void loadBalanceConfig().finally(() => {
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `[irongrid-game-server] Listening on :${PORT} (auth=${jwtVerifier ? 'cognito' : 'dev-local'})`
+    );
+  });
 });
 
 function shutdown(signal: string): void {

@@ -28,6 +28,7 @@ import {
   TICK_RATE,
   clamp,
   createHealthyModules,
+  getEffectiveTankSpec,
   normalizeAngle,
   pointInsideObstacle,
   resolveArmorImpact,
@@ -51,6 +52,7 @@ import {
   type Team,
 } from '@irongrid/shared';
 import { reportMatchEnded } from './awsReporter.js';
+import { getBalanceConfig } from './configStore.js';
 
 export interface ConnectedPlayer {
   readonly id: string;
@@ -301,7 +303,7 @@ export class GameRoom {
     spawn: { x: number; z: number; yaw: number },
     isBot: boolean
   ): TankState {
-    const spec = TANK_CLASSES[tankClass];
+    const spec = getEffectiveTankSpec(tankClass, getBalanceConfig());
     return {
       id,
       name,
@@ -331,7 +333,7 @@ export class GameRoom {
   }
 
   private applyClassToTank(tank: TankState, tankClass: TankClass): void {
-    const spec = TANK_CLASSES[tankClass];
+    const spec = getEffectiveTankSpec(tankClass, getBalanceConfig());
     tank.tankClass = tankClass;
     tank.pendingClass = tankClass;
     tank.maxHp = spec.maxHp;
@@ -391,7 +393,7 @@ export class GameRoom {
   }
 
   private computeBotInput(bot: TankState): PlayerInput {
-    const spec = TANK_CLASSES[bot.tankClass];
+    const spec = getEffectiveTankSpec(bot.tankClass, getBalanceConfig());
     let target: TankState | null = null;
     let bestScore = Infinity;
 
@@ -662,7 +664,13 @@ export class GameRoom {
           continue;
         }
 
-        const spec = TANK_CLASSES[tank.tankClass];
+        const balance = getBalanceConfig();
+        const spec = getEffectiveTankSpec(tank.tankClass, balance);
+        if (tank.maxHp !== spec.maxHp) {
+          const ratio = tank.hp / Math.max(1, tank.maxHp);
+          tank.maxHp = spec.maxHp;
+          tank.hp = Math.max(1, Math.round(spec.maxHp * ratio));
+        }
         this.stepModuleTimers(tank);
 
         if (tank.reloadRemaining > 0) {
@@ -677,7 +685,7 @@ export class GameRoom {
           this.useRepairKit(tank);
         }
 
-        stepTankMotion(tank, input, TICK_DT, this.map);
+        stepTankMotion(tank, input, TICK_DT, this.map, balance);
 
         // Main cannon fire
         if (input.fire && tank.reloadRemaining <= 0) {
@@ -744,7 +752,7 @@ export class GameRoom {
 
         if (res.hit === 'tank' && res.target) {
           const target = res.target;
-          const armor = resolveArmorImpact(proj, target);
+          const armor = resolveArmorImpact(proj, target, getBalanceConfig());
 
           if (armor.outcome === 'ricochet') {
             target.bounces += 1;

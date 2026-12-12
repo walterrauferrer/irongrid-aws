@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   MAPS,
+  SUPER_ADMIN_EMAIL,
   TANK_CLASSES,
+  createDefaultBalanceConfig,
   createHealthyModules,
+  getEffectiveTankSpec,
   type FlagState,
+  type GameBalanceConfig,
   type GameType,
   type HitEvent,
   type MapId,
@@ -19,6 +23,7 @@ import {
   type TankState,
   type Team,
 } from '@irongrid/shared';
+import { AdminModal } from './AdminModal';
 import {
   confirmSignUpCode,
   loadRuntimeConfig,
@@ -85,6 +90,12 @@ export function App(): React.ReactElement {
   // Lobby & Match state
   const [wsConnected, setWsConnected] = useState(false);
   const [playerId, setPlayerId] = useState('');
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [balanceConfig, setBalanceConfig] = useState<GameBalanceConfig>(() =>
+    createDefaultBalanceConfig()
+  );
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminNotice, setAdminNotice] = useState('');
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [newRoomName, setNewRoomName] = useState('Valle de Banderas 2v2');
   const [newRoomMode, setNewRoomMode] = useState<RoomMode>('2v2');
@@ -186,18 +197,13 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeRoom, hud.status, hud.alive]);
 
-  // Release pointer lock automatically when class picker overlay appears (waiting/countdown/dead/finished)
+  // Sync TankScene interactive mode (Pointer Lock) strictly to alive & playing & no modal!
   useEffect(() => {
-    if (!activeRoom) return;
-    const overlayActive =
-      hud.status === 'waiting' ||
-      hud.status === 'countdown' ||
-      !hud.alive ||
-      Boolean(matchSummary);
-    if (overlayActive && document.pointerLockElement) {
-      document.exitPointerLock();
-    }
-  }, [activeRoom, hud.status, hud.alive, matchSummary]);
+    if (!activeRoom || !sceneRef.current) return;
+    const playableNow =
+      hud.status === 'playing' && hud.alive && !matchSummary && !adminOpen;
+    sceneRef.current.setInteractiveMode(playableNow);
+  }, [activeRoom, hud.status, hud.alive, matchSummary, adminOpen]);
 
   const pushCombatFeed = (text: string, color: string): void => {
     const id = ++feedSeqRef.current;
@@ -228,7 +234,17 @@ export function App(): React.ReactElement {
         switch (msg.type) {
           case 'welcome':
             setPlayerId(msg.playerId);
+            setIsAdmin(msg.isAdmin);
+            setBalanceConfig(msg.balanceConfig);
             setRooms(msg.rooms);
+            break;
+          case 'balance_updated':
+            setBalanceConfig(msg.balanceConfig);
+            setIsAdmin(msg.isAdmin);
+            if (msg.notice) {
+              setAdminNotice(msg.notice);
+              window.setTimeout(() => setAdminNotice(''), 4000);
+            }
             break;
           case 'rooms_list':
             setRooms(msg.rooms);
@@ -386,12 +402,12 @@ export function App(): React.ReactElement {
     setSession(null);
   };
 
-  const handleQuickDevLogin = (): void => {
+  const handleQuickDevLogin = (asAdmin: boolean): void => {
     if (!config) return;
     const randomTag = Math.floor(10 + Math.random() * 89);
     const devSession: AuthSession = {
-      email: `piloto${randomTag}@local.dev`,
-      callsign: `Comandante-${randomTag}`,
+      email: asAdmin ? SUPER_ADMIN_EMAIL : `piloto${randomTag}@local.dev`,
+      callsign: asAdmin ? 'WalterAdmin' : `Comandante-${randomTag}`,
       idToken: '',
       mode: 'dev',
     };
@@ -400,7 +416,11 @@ export function App(): React.ReactElement {
   };
 
   const renderClassPicker = (team: Team, selectedClass: TankClass, title: string, subtitle: string) => (
-    <div style={styles.classOverlay}>
+    <div
+      style={styles.classOverlay}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
       <div style={{ marginBottom: 14 }}>
         <span style={{ ...styles.brandBadge, color: teamColor(team), borderColor: teamColor(team) }}>
           BANDO {teamLabel(team)}
@@ -411,7 +431,7 @@ export function App(): React.ReactElement {
 
       <div style={styles.classGrid}>
         {CLASS_ORDER.map((cid, idx) => {
-          const spec = TANK_CLASSES[cid];
+          const spec = getEffectiveTankSpec(cid, balanceConfig);
           const unitName = team === 'axis' ? spec.axisName : spec.alliesName;
           const isSelected = selectedClass === cid;
           return (
@@ -559,13 +579,22 @@ export function App(): React.ReactElement {
           </form>
 
           {!isCognito && (
-            <button
-              type="button"
-              onClick={handleQuickDevLogin}
-              style={{ ...styles.secondaryBtn, width: '100%', marginTop: 12 }}
-            >
-              ⚡ Entrada instantánea Local Dev (1 clic)
-            </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 }}>
+              <button
+                type="button"
+                onClick={() => handleQuickDevLogin(true)}
+                style={{ ...styles.secondaryBtn, width: '100%' }}
+              >
+                ⚙️ Entrar Local como Admin ({SUPER_ADMIN_EMAIL})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickDevLogin(false)}
+                style={{ ...styles.tab, width: '100%', textAlign: 'center' }}
+              >
+                ⚡ Entrar Local como Jugador normal
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -575,7 +604,7 @@ export function App(): React.ReactElement {
   // 2. Active 3D Match View
   if (activeRoom) {
     const mapDef = MAPS[activeRoom.mapId];
-    const currentSpec = TANK_CLASSES[hud.tankClass];
+    const currentSpec = getEffectiveTankSpec(hud.tankClass, balanceConfig);
     const unitName = activeRoom.team === 'axis' ? currentSpec.axisName : currentSpec.alliesName;
     const reloadProgress =
       hud.reload <= 0 ? 1 : Math.max(0, 1 - hud.reload / Math.max(0.1, hud.reloadTotal));
@@ -671,6 +700,15 @@ export function App(): React.ReactElement {
             <span style={{ color: '#cbd5e1' }}>Daño: {hud.damageDealt}</span>
             <span style={{ color: '#7dd3fc' }}>Reb: {hud.bounces}</span>
             <span style={{ color: '#94a3b8' }}>{pingMs} ms</span>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setAdminOpen(true)}
+                style={{ ...styles.smallBtn, borderColor: '#facc15', color: '#fef08a' }}
+              >
+                ⚙️ Admin
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -949,6 +987,16 @@ export function App(): React.ReactElement {
             </button>
           </div>
         )}
+
+        {isAdmin && adminOpen && (
+          <AdminModal
+            config={balanceConfig}
+            notice={adminNotice}
+            onSave={(cfg) => wsRef.current?.send({ type: 'admin_save_config', config: cfg })}
+            onReset={() => wsRef.current?.send({ type: 'admin_reset_config' })}
+            onClose={() => setAdminOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -971,9 +1019,20 @@ export function App(): React.ReactElement {
               </span>
             </div>
           </div>
-          <button type="button" onClick={handleLogout} style={styles.tab}>
-            Cerrar sesión
-          </button>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setAdminOpen(true)}
+                style={{ ...styles.tabActive, borderColor: '#facc15', color: '#fef08a' }}
+              >
+                ⚙️ Panel Admin
+              </button>
+            )}
+            <button type="button" onClick={handleLogout} style={styles.tab}>
+              Cerrar sesión
+            </button>
+          </div>
         </div>
 
         {wsError && <div style={{ color: '#f87171', marginBottom: 12 }}>{wsError}</div>}
@@ -1171,6 +1230,16 @@ export function App(): React.ReactElement {
           </div>
         </div>
       </div>
+
+      {isAdmin && adminOpen && (
+        <AdminModal
+          config={balanceConfig}
+          notice={adminNotice}
+          onSave={(cfg) => wsRef.current?.send({ type: 'admin_save_config', config: cfg })}
+          onReset={() => wsRef.current?.send({ type: 'admin_reset_config' })}
+          onClose={() => setAdminOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -1478,6 +1547,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   classOverlay: {
     position: 'absolute',
+    zIndex: 50,
     top: '50%',
     left: '50%',
     transform: 'translate(-50%, -50%)',

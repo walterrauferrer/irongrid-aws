@@ -27,6 +27,7 @@ aws-exports.js
 npm-debug.log*
 .DS_Store
 Thumbs.db
+apps/game-server/data/
 
 # IDE
 .vscode/*

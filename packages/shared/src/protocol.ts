@@ -1,6 +1,6 @@
-import type { GameType, MapId, TankClass, Team } from './constants.js';
+import type { GameBalanceConfig, GameType, MapId, TankClass, Team } from './constants.js';
 
-export type { GameType, MapId, TankClass, Team };
+export type { GameBalanceConfig, GameType, MapId, TankClass, Team };
 export type RoomMode = '1v1' | '2v2' | '7v7';
 export type RoomStatus = 'waiting' | 'countdown' | 'playing' | 'finished';
 export type ModuleName = 'tracks' | 'engine' | 'gun' | 'turret';
@@ -157,10 +157,21 @@ export type ClientMessage =
   | { type: 'select_class'; tankClass: TankClass }
   | { type: 'leave_room' }
   | { type: 'input'; input: PlayerInput }
-  | { type: 'ping'; clientTime: number };
+  | { type: 'ping'; clientTime: number }
+  | { type: 'admin_save_config'; config: GameBalanceConfig }
+  | { type: 'admin_reset_config' };
 
 export type ServerMessage =
-  | { type: 'welcome'; playerId: string; email: string; callsign: string; rooms: RoomSummary[] }
+  | {
+      type: 'welcome';
+      playerId: string;
+      email: string;
+      callsign: string;
+      isAdmin: boolean;
+      balanceConfig: GameBalanceConfig;
+      rooms: RoomSummary[];
+    }
+  | { type: 'balance_updated'; balanceConfig: GameBalanceConfig; isAdmin: boolean; notice?: string }
   | { type: 'rooms_list'; rooms: RoomSummary[] }
   | {
       type: 'room_joined';

@@ -32,33 +32,43 @@ export interface MapDefinition {
   readonly axisSpawnZ: number;
 }
 
-export interface TankClassSpec {
+export interface TankClassBalance {
+  maxHp: number;
+  forwardSpeed: number;
+  reverseSpeed: number;
+  turnSpeed: number;
+  turretTurnSpeed: number;
+  reloadSeconds: number;
+  shellSpeed: number;
+  shellGravity: number;
+  shellDamage: number;
+  penetrationMm: number;
+  armorFrontMm: number;
+  armorSideMm: number;
+  armorRearMm: number;
+  ricochetAngleDeg: number;
+}
+
+export interface TankClassSpec extends TankClassBalance {
   readonly id: TankClass;
   readonly label: string;
   readonly role: string;
   readonly axisName: string;
   readonly alliesName: string;
-  readonly maxHp: number;
-  readonly forwardSpeed: number;
-  readonly reverseSpeed: number;
-  readonly turnSpeed: number;
   readonly hasTurret: boolean;
-  readonly turretTurnSpeed: number;
   readonly gunTraverseHalfArc: number; // radians for turretless TD (Math.PI for turreted)
-  readonly reloadSeconds: number;
-  readonly shellSpeed: number;
-  readonly shellGravity: number;
-  readonly shellDamage: number;
-  readonly penetrationMm: number;
-  readonly armorFrontMm: number;
-  readonly armorSideMm: number;
-  readonly armorRearMm: number;
-  readonly ricochetAngleDeg: number; // sloped armor bounces more easily!
   readonly hasRockets: boolean;
   readonly radius: number;
   readonly muzzleHeight: number;
   readonly muzzleOffset: number;
 }
+
+export interface GameBalanceConfig {
+  classes: Record<TankClass, TankClassBalance>;
+  adminEmails: string[];
+}
+
+export const SUPER_ADMIN_EMAIL = 'walterrauferrer@gmail.com';
 
 export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   light: {
@@ -84,9 +94,9 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     armorRearMm: 20,
     ricochetAngleDeg: 66,
     hasRockets: false,
-    radius: 1.65,
-    muzzleHeight: 1.68,
-    muzzleOffset: 2.75,
+    radius: 1.5, // Smaller, compact scout!
+    muzzleHeight: 1.55,
+    muzzleOffset: 2.45,
   },
   medium: {
     id: 'medium',
@@ -112,8 +122,8 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     ricochetAngleDeg: 61, // Sloped glacis!
     hasRockets: true,
     radius: 1.9,
-    muzzleHeight: 1.78,
-    muzzleOffset: 3.15,
+    muzzleHeight: 1.82,
+    muzzleOffset: 3.25,
   },
   heavy: {
     id: 'heavy',
@@ -138,9 +148,9 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     armorRearMm: 55,
     ricochetAngleDeg: 70, // Boxy flat armor — must angle hull!
     hasRockets: false,
-    radius: 2.2,
-    muzzleHeight: 1.95,
-    muzzleOffset: 3.65,
+    radius: 2.55, // Massive heavy juggernaut!
+    muzzleHeight: 2.38,
+    muzzleOffset: 4.55,
   },
   td: {
     id: 'td',
@@ -165,11 +175,48 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
     armorRearMm: 25,
     ricochetAngleDeg: 57, // Steeply sloped casemate bounces easily!
     hasRockets: false,
-    radius: 1.9,
-    muzzleHeight: 1.48,
-    muzzleOffset: 3.6,
+    radius: 1.95,
+    muzzleHeight: 1.52,
+    muzzleOffset: 3.8,
   },
 };
+
+export function createDefaultBalanceConfig(): GameBalanceConfig {
+  const extract = (s: TankClassSpec): TankClassBalance => ({
+    maxHp: s.maxHp,
+    forwardSpeed: s.forwardSpeed,
+    reverseSpeed: s.reverseSpeed,
+    turnSpeed: s.turnSpeed,
+    turretTurnSpeed: s.turretTurnSpeed,
+    reloadSeconds: s.reloadSeconds,
+    shellSpeed: s.shellSpeed,
+    shellGravity: s.shellGravity,
+    shellDamage: s.shellDamage,
+    penetrationMm: s.penetrationMm,
+    armorFrontMm: s.armorFrontMm,
+    armorSideMm: s.armorSideMm,
+    armorRearMm: s.armorRearMm,
+    ricochetAngleDeg: s.ricochetAngleDeg,
+  });
+  return {
+    classes: {
+      light: extract(TANK_CLASSES.light),
+      medium: extract(TANK_CLASSES.medium),
+      heavy: extract(TANK_CLASSES.heavy),
+      td: extract(TANK_CLASSES.td),
+    },
+    adminEmails: [SUPER_ADMIN_EMAIL],
+  };
+}
+
+export function getEffectiveTankSpec(
+  tankClass: TankClass,
+  balance?: GameBalanceConfig
+): TankClassSpec {
+  const base = TANK_CLASSES[tankClass];
+  if (!balance?.classes?.[tankClass]) return base;
+  return { ...base, ...balance.classes[tankClass] };
+}
 
 export const ROCKET_SALVO_COUNT = 5;
 export const ROCKET_SALVO_INTERVAL = 0.13;

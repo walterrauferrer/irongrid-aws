@@ -31,6 +31,8 @@ interface TankVisual {
   root: THREE.Group;
   turretPivot: THREE.Group;
   barrelPivot: THREE.Group;
+  recoilGroup: THREE.Group;
+  recoilOffset: number;
   hpBillboard: THREE.Group | null;
   hpFill: THREE.Mesh | null;
   tankClass: TankClass;
@@ -80,6 +82,117 @@ function createTextSprite(text: string, color: string, bg: string, scaleW = 3.6,
   return sprite;
 }
 
+function createTerrainTexture(mapId: MapId): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  const isValley = mapId === 'flag_valley';
+
+  // Base terrain color
+  ctx.fillStyle = isValley ? '#3b4a33' : '#313a47';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Organic ground variation (earth/grass patches or weathered concrete slabs)
+  for (let i = 0; i < 2400; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const r = 2 + Math.random() * (isValley ? 12 : 8);
+    ctx.fillStyle = isValley
+      ? Math.random() > 0.45
+        ? '#495a3d'
+        : '#3d372b'
+      : Math.random() > 0.5
+        ? '#3b4656'
+        : '#272f3a';
+    ctx.globalAlpha = 0.14;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (isValley) {
+    // Dirt road lanes connecting bases & flags A, B, C!
+    ctx.strokeStyle = 'rgba(122, 102, 74, 0.55)';
+    ctx.lineWidth = 28;
+    ctx.beginPath();
+    ctx.moveTo(256, 30);
+    ctx.lineTo(256, 482);
+    ctx.moveTo(64, 256);
+    ctx.lineTo(448, 256);
+    ctx.moveTo(100, 70);
+    ctx.lineTo(96, 442);
+    ctx.moveTo(412, 70);
+    ctx.lineTo(416, 442);
+    ctx.stroke();
+
+    // Subtle tank track ruts along roads
+    ctx.strokeStyle = 'rgba(72, 58, 42, 0.35)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.moveTo(248, 30);
+    ctx.lineTo(248, 482);
+    ctx.moveTo(264, 30);
+    ctx.lineTo(264, 482);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    // Fortress concrete expansion joints & industrial asphalt lanes
+    ctx.strokeStyle = 'rgba(20, 26, 36, 0.45)';
+    ctx.lineWidth = 2;
+    for (let p = 0; p <= 512; p += 32) {
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, 512);
+      ctx.moveTo(0, p);
+      ctx.lineTo(512, p);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.moveTo(256, 0);
+    ctx.lineTo(256, 512);
+    ctx.moveTo(0, 256);
+    ctx.lineTo(512, 256);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createConcreteTexture(isValley: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = isValley ? '#6b655c' : '#525f70';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 450; i++) {
+    ctx.fillStyle = Math.random() > 0.5 ? '#7c766c' : '#3d4550';
+    ctx.globalAlpha = 0.16;
+    ctx.fillRect(Math.random() * 128, Math.random() * 128, 4, 3);
+  }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = 'rgba(15,23,42,0.35)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(2, 2, 124, 124);
+  for (let y = 32; y < 128; y += 32) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(128, y);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 export class TankScene {
   private readonly container: HTMLElement;
   private readonly playerId: string;
@@ -101,6 +214,7 @@ export class TankScene {
   private readonly particles: ParticleEffect[] = [];
 
   private readonly keys = new Set<string>();
+  private interactiveMode = false; // False during waiting/countdown/dead/admin -> prevents pointer lock trapping!
   private mouseDown = false;
   private rightDragging = false;
   private pointerLocked = false;
@@ -108,10 +222,9 @@ export class TankScene {
   private repairQueued = false;
   private rocketsQueued = false;
 
-  // Free orbit camera decoupled from hull (WoT / Tanki style!)
   private cameraYaw = Math.PI;
   private cameraPitch = 0.22;
-  private cameraDistance = 15.5;
+  private cameraDistance = 16.5;
   private cameraInitialized = false;
 
   private inputSeq = 0;
@@ -140,13 +253,13 @@ export class TankScene {
     this.onTelemetry = onTelemetry;
 
     const isValley = mapId === 'flag_valley';
-    this.scene.background = new THREE.Color(isValley ? 0x1e2c26 : 0x152033);
-    this.scene.fog = new THREE.Fog(isValley ? 0x1e2c26 : 0x152033, 105, 250);
+    this.scene.background = new THREE.Color(isValley ? 0x6c8799 : 0x3b4d63);
+    this.scene.fog = new THREE.Fog(isValley ? 0x6c8799 : 0x3b4d63, 115, 290);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.4, 340);
-    this.camera.position.set(0, 22, 70);
+    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.4, 380);
+    this.camera.position.set(0, 24, 72);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(w, h);
@@ -155,19 +268,23 @@ export class TankScene {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Brighter tactical dusk/daylight lighting so olive & gray tanks stand out sharply!
-    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x263238, 1.15);
+    // Natural daylight / golden-hour battlefield lighting so tank armor details pop!
+    const hemi = new THREE.HemisphereLight(
+      isValley ? 0xe0f2fe : 0xdbeafe,
+      isValley ? 0x3b4632 : 0x2a3342,
+      1.05
+    );
     this.scene.add(hemi);
 
-    const dir = new THREE.DirectionalLight(0xfffbeb, 1.35);
-    dir.position.set(55, 85, 45);
-    dir.castShadow = true;
-    dir.shadow.mapSize.set(2048, 2048);
-    dir.shadow.camera.left = -95;
-    dir.shadow.camera.right = 95;
-    dir.shadow.camera.top = 95;
-    dir.shadow.camera.bottom = -95;
-    this.scene.add(dir);
+    const sun = new THREE.DirectionalLight(isValley ? 0xfffbeb : 0xffe4c4, 1.45);
+    sun.position.set(60, 90, 45);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -105;
+    sun.shadow.camera.right = 105;
+    sun.shadow.camera.top = 105;
+    sun.shadow.camera.bottom = -105;
+    this.scene.add(sun);
 
     this.buildArena();
     this.bindEvents();
@@ -176,33 +293,59 @@ export class TankScene {
     this.animate();
   }
 
+  /**
+   * Explicitly enables/disables mouse capture (Pointer Lock) so death, countdown,
+   * waiting room, and Admin menus ALWAYS release the cursor cleanly!
+   */
+  public setInteractiveMode(active: boolean): void {
+    this.interactiveMode = active;
+    if (!active) {
+      this.mouseDown = false;
+      this.rightDragging = false;
+      if (this.sniperMode) {
+        this.sniperMode = false;
+        this.camera.fov = 58;
+        this.camera.updateProjectionMatrix();
+      }
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock();
+      }
+      this.pointerLocked = false;
+    }
+  }
+
   private buildArena(): void {
     const isValley = this.map.id === 'flag_valley';
+    const half = this.map.arenaHalf;
+    const size = this.map.arenaSize;
+
+    // Ground plane with procedural terrain texture
+    const terrainTex = createTerrainTexture(this.map.id);
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(this.map.arenaSize, this.map.arenaSize),
-      new THREE.MeshStandardMaterial({
-        color: isValley ? 0x2d3a2d : 0x243044,
-        roughness: 0.92,
-      })
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshStandardMaterial({ map: terrainTex, roughness: 0.94, metalness: 0.04 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
     this.worldColliders.push(floor);
 
-    const grid = new THREE.GridHelper(
-      this.map.arenaSize,
-      Math.round(this.map.arenaSize / 5),
-      isValley ? 0x3f523e : 0x3b4d68,
-      isValley ? 0x324232 : 0x2a3950
+    // Outer ground skirt beyond arena walls for horizon continuity
+    const outerGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(size * 3.5, size * 3.5),
+      new THREE.MeshStandardMaterial({
+        color: isValley ? 0x35432e : 0x262f3b,
+        roughness: 1,
+      })
     );
-    grid.position.y = 0.02;
-    this.scene.add(grid);
+    outerGround.rotation.x = -Math.PI / 2;
+    outerGround.position.y = -0.06;
+    this.scene.add(outerGround);
 
-    // Spawn base markings (Allies South = Olive/Green, Axis North = Crimson/Steel)
+    // Spawn zone pads (Allies South vs Axis North)
     const alliesPad = new THREE.Mesh(
       new THREE.PlaneGeometry(58, 14),
-      new THREE.MeshBasicMaterial({ color: 0x65a30d, transparent: true, opacity: 0.16 })
+      new THREE.MeshBasicMaterial({ color: 0x84cc16, transparent: true, opacity: 0.16 })
     );
     alliesPad.rotation.x = -Math.PI / 2;
     alliesPad.position.set(0, 0.03, this.map.alliesSpawnZ);
@@ -210,21 +353,27 @@ export class TankScene {
 
     const axisPad = new THREE.Mesh(
       new THREE.PlaneGeometry(58, 14),
-      new THREE.MeshBasicMaterial({ color: 0xdc2626, transparent: true, opacity: 0.16 })
+      new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.16 })
     );
     axisPad.rotation.x = -Math.PI / 2;
     axisPad.position.set(0, 0.03, this.map.axisSpawnZ);
     this.scene.add(axisPad);
 
-    // Perimeter walls
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 });
-    const half = this.map.arenaHalf;
-    const size = this.map.arenaSize;
+    // Perimeter fortified walls
+    const concreteTex = createConcreteTexture(isValley);
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: concreteTex,
+      roughness: 0.88,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x27313d, roughness: 0.8 });
+    const hazardMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.75 });
+    const darkSlitMat = new THREE.MeshBasicMaterial({ color: 0x0b0f17 });
+
     const wallSpecs: Array<[number, number, number, number]> = [
-      [0, -half - 0.75, size + 3, 1.5],
-      [0, half + 0.75, size + 3, 1.5],
-      [-half - 0.75, 0, 1.5, size],
-      [half + 0.75, 0, 1.5, size],
+      [0, -half - 0.8, size + 3.2, 1.6],
+      [0, half + 0.8, size + 3.2, 1.6],
+      [-half - 0.8, 0, 1.6, size],
+      [half + 0.8, 0, 1.6, size],
     ];
     for (const [wx, wz, ww, wd] of wallSpecs) {
       const wall = new THREE.Mesh(new THREE.BoxGeometry(ww, 3.4, wd), wallMat);
@@ -235,40 +384,70 @@ export class TankScene {
       this.worldColliders.push(wall);
     }
 
-    // Obstacles
-    const bunkerMat = new THREE.MeshStandardMaterial({ color: 0x525e6f, roughness: 0.72, metalness: 0.15 });
-    const wallObsMat = new THREE.MeshStandardMaterial({ color: isValley ? 0x57534e : 0x435166, roughness: 0.82 });
-    const lowCoverMat = new THREE.MeshStandardMaterial({ color: isValley ? 0x78716c : 0x6b7c93, roughness: 0.88 });
-    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.75 });
-
+    // Detailed Architectural Obstacles (100% aligned with server collision bounds!)
     for (const obs of this.map.obstacles) {
-      const mat =
-        obs.kind === 'bunker'
-          ? bunkerMat
-          : obs.kind === 'low-cover'
-            ? lowCoverMat
-            : obs.kind === 'pillar'
-              ? pillarMat
-              : wallObsMat;
-      const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(obs.halfW * 2, obs.height, obs.halfD * 2),
-        mat
-      );
-      mesh.position.set(obs.x, obs.height / 2, obs.z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.scene.add(mesh);
-      this.worldColliders.push(mesh);
+      const w = obs.halfW * 2;
+      const d = obs.halfD * 2;
+      const h = obs.height;
+      const group = new THREE.Group();
+      group.position.set(obs.x, 0, obs.z);
+
+      const core = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+      core.position.y = h / 2;
+      core.castShadow = true;
+      core.receiveShadow = true;
+      group.add(core);
+      this.worldColliders.push(core);
+
+      if (obs.kind === 'bunker') {
+        // Fortified concrete parapet roof + firing embrasure slits + steel base plinth!
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.45, d + 0.4), trimMat);
+        cap.position.y = h + 0.15;
+        cap.castShadow = true;
+        group.add(cap);
+
+        const base = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.55, d + 0.3), trimMat);
+        base.position.y = 0.28;
+        group.add(base);
+
+        // Dark bunker firing slits on front/back
+        for (const sz of [-d / 2 - 0.02, d / 2 + 0.02]) {
+          const slit = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, 0.45, 0.08), darkSlitMat);
+          slit.position.set(0, h * 0.65, sz);
+          group.add(slit);
+        }
+      } else if (obs.kind === 'low-cover') {
+        // Hull-down sandbag / jersey-barrier berm with tactical amber cap!
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.96, 0.22, d * 0.72), hazardMat);
+        cap.position.y = h + 0.08;
+        group.add(cap);
+      } else if (obs.kind === 'pillar') {
+        // Ruined stone/concrete watch-pillar with stepped cap
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.85, 0.6, d * 0.85), trimMat);
+        cap.position.y = h + 0.25;
+        cap.castShadow = true;
+        group.add(cap);
+      } else {
+        // Flank wall with armored buttress columns on ends
+        const topRim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.28, d + 0.2), trimMat);
+        topRim.position.y = h + 0.1;
+        group.add(topRim);
+      }
+
+      this.scene.add(group);
     }
 
-    // 3D Capture Flags (for flag_valley!)
+    // Perimeter scenery outside playable arena (zero collision impact, huge atmosphere!)
+    this.buildOuterScenery(isValley, half);
+
+    // 3D Capture Flags (for flag_valley)
     for (const f of this.map.flags) {
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(f.radius - 0.55, f.radius, 48),
+        new THREE.RingGeometry(f.radius - 0.6, f.radius, 48),
         new THREE.MeshBasicMaterial({
           color: 0xe2e8f0,
           transparent: true,
-          opacity: 0.65,
+          opacity: 0.72,
           side: THREE.DoubleSide,
         })
       );
@@ -276,26 +455,96 @@ export class TankScene {
       ring.position.set(f.x, 0.06, f.z);
       this.scene.add(ring);
 
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 0.45, 10), trimMat);
+      pedestal.position.set(f.x, 0.22, f.z);
+      this.scene.add(pedestal);
+
       const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.22, 9.5, 8),
-        new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.6 })
+        new THREE.CylinderGeometry(0.16, 0.22, 10, 8),
+        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6 })
       );
-      pole.position.set(f.x, 4.75, f.z);
+      pole.position.set(f.x, 5.0, f.z);
       pole.castShadow = true;
       this.scene.add(pole);
 
       const banner = new THREE.Mesh(
-        new THREE.BoxGeometry(3.2, 1.7, 0.14),
+        new THREE.BoxGeometry(3.5, 1.8, 0.14),
         new THREE.MeshBasicMaterial({ color: 0xe2e8f0 })
       );
-      banner.position.set(f.x + 1.65, 2.5, f.z);
+      banner.position.set(f.x + 1.8, 2.5, f.z);
       this.scene.add(banner);
 
-      const badge = createTextSprite(`BANDERA ${f.label}`, '#ffffff', 'rgba(15,23,42,0.85)', 4.2, 0.9);
-      badge.position.set(f.x, 10.6, f.z);
+      const badge = createTextSprite(`BANDERA ${f.label}`, '#ffffff', 'rgba(15,23,42,0.88)', 4.4, 0.95);
+      badge.position.set(f.x, 11.2, f.z);
       this.scene.add(badge);
 
       this.flagVisuals.set(f.id, { banner, ring });
+    }
+  }
+
+  private buildOuterScenery(isValley: boolean, half: number): void {
+    // Distant hills silhouette around the entire horizon
+    const hillMat = new THREE.MeshStandardMaterial({
+      color: isValley ? 0x3b4d37 : 0x2c3645,
+      roughness: 1,
+    });
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const dist = half + 65 + (i % 3) * 18;
+      const hill = new THREE.Mesh(
+        new THREE.ConeGeometry(28 + (i % 4) * 9, 18 + (i % 3) * 8, 7),
+        hillMat
+      );
+      hill.position.set(Math.cos(ang) * dist, 7, Math.sin(ang) * dist);
+      this.scene.add(hill);
+    }
+
+    if (isValley) {
+      // Low-poly pine trees & boulders lining the valley perimeter
+      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.95 });
+      const foliageMat = new THREE.MeshStandardMaterial({ color: 0x2d4a28, roughness: 0.9 });
+      for (let i = 0; i < 44; i++) {
+        const side = i % 4;
+        const along = ((i * 37) % (half * 2 + 20)) - (half + 10);
+        const out = half + 7 + ((i * 13) % 24);
+        const tx = side === 0 ? along : side === 1 ? along : side === 2 ? -out : out;
+        const tz = side === 0 ? -out : side === 1 ? out : along;
+
+        const tree = new THREE.Group();
+        tree.position.set(tx, 0, tz);
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.48, 2.6, 6), trunkMat);
+        trunk.position.y = 1.3;
+        tree.add(trunk);
+        const cone1 = new THREE.Mesh(new THREE.ConeGeometry(2.4, 5.2, 7), foliageMat);
+        cone1.position.y = 4.6;
+        cone1.castShadow = true;
+        tree.add(cone1);
+        const cone2 = new THREE.Mesh(new THREE.ConeGeometry(1.7, 3.8, 7), foliageMat);
+        cone2.position.y = 7.4;
+        tree.add(cone2);
+        this.scene.add(tree);
+      }
+    } else {
+      // Fortress corner watchtowers
+      const towerMat = new THREE.MeshStandardMaterial({ color: 0x3b4757, roughness: 0.85 });
+      const beaconMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const tower = new THREE.Group();
+          tower.position.set(sx * (half + 6), 0, sz * (half + 6));
+          const shaft = new THREE.Mesh(new THREE.BoxGeometry(5, 14, 5), towerMat);
+          shaft.position.y = 7;
+          shaft.castShadow = true;
+          tower.add(shaft);
+          const cab = new THREE.Mesh(new THREE.BoxGeometry(6.8, 3.2, 6.8), towerMat);
+          cab.position.y = 15.2;
+          tower.add(cab);
+          const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.8, 1.2), beaconMat);
+          lamp.position.y = 17.2;
+          tower.add(lamp);
+          this.scene.add(tower);
+        }
+      }
     }
   }
 
@@ -305,12 +554,11 @@ export class TankScene {
     flags: readonly FlagState[],
     events: readonly HitEvent[]
   ): void {
-    // Update 3D flags height & faction color
     for (const f of flags) {
       const fv = this.flagVisuals.get(f.id);
       if (!fv) continue;
       const progress = Math.abs(f.captureProgress);
-      fv.banner.position.y = 2.2 + progress * 6.0;
+      fv.banner.position.y = 2.2 + progress * 6.5;
       const color = f.contested
         ? 0xfacc15
         : f.captureProgress > 0.05
@@ -341,7 +589,6 @@ export class TankScene {
       }
 
       let vis = this.tanks.get(ts.id);
-      // Rebuild 3D mesh live if player switched tank class!
       if (vis && (vis.tankClass !== ts.tankClass || vis.team !== ts.team)) {
         this.scene.remove(vis.root);
         if (vis.hpBillboard) this.scene.remove(vis.hpBillboard);
@@ -389,7 +636,7 @@ export class TankScene {
       }
     }
 
-    // Projectiles (shells + medium tank rockets!)
+    // Projectiles + gun recoil kickback!
     const activeProjIds = new Set<string>();
     for (const p of projStates) {
       activeProjIds.add(p.id);
@@ -397,7 +644,7 @@ export class TankScene {
       if (!mesh) {
         const isRocket = p.kind === 'rocket';
         mesh = new THREE.Mesh(
-          new THREE.CapsuleGeometry(isRocket ? 0.22 : 0.16, isRocket ? 1.05 : 0.72, 4, 8),
+          new THREE.CapsuleGeometry(isRocket ? 0.22 : 0.16, isRocket ? 1.05 : 0.74, 4, 8),
           new THREE.MeshBasicMaterial({
             color: p.bounced
               ? 0xffffff
@@ -417,8 +664,10 @@ export class TankScene {
             this.sound.playRocketLaunch(p.ownerId === this.playerId ? 0.26 : 0.12);
           } else {
             this.sound.playCannonFire(p.ownerId === this.playerId ? 0.36 : 0.14);
+            const shooterVis = this.tanks.get(p.ownerId);
+            if (shooterVis) shooterVis.recoilOffset = 0.55;
           }
-          this.spawnBurst(p.x, p.y, p.z, isRocket ? 0xf97316 : 0xfef08a, 0.5, 0.16, 2);
+          this.spawnBurst(p.x, p.y, p.z, isRocket ? 0xf97316 : 0xfef08a, 0.52, 0.18, 3);
         }
       }
 
@@ -445,15 +694,14 @@ export class TankScene {
       this.seenProjectileIds.clear();
     }
 
-    // Impact effects & audio
     for (const ev of events) {
       if (ev.destroyed) {
         this.sound.playExplosion();
-        this.spawnBurst(ev.x, ev.y + 0.5, ev.z, 0xef4444, 2.3, 0.65, 8);
-        this.spawnBurst(ev.x, ev.y + 0.8, ev.z, 0xf97316, 1.5, 0.45, 6);
+        this.spawnBurst(ev.x, ev.y + 0.5, ev.z, 0xef4444, 2.4, 0.68, 9);
+        this.spawnBurst(ev.x, ev.y + 0.8, ev.z, 0xf97316, 1.6, 0.48, 6);
       } else if (ev.outcome === 'ricochet') {
         this.sound.playRicochet();
-        this.spawnBurst(ev.x, ev.y, ev.z, 0xe0f2fe, 0.6, 0.3, 6);
+        this.spawnBurst(ev.x, ev.y, ev.z, 0xe0f2fe, 0.65, 0.3, 6);
       } else if (ev.outcome === 'non_pen' || ev.outcome === 'absorbed') {
         this.sound.playNonPen();
         this.spawnBurst(ev.x, ev.y, ev.z, 0xcbd5e1, 0.55, 0.25, 4);
@@ -558,6 +806,8 @@ export class TankScene {
       root: rig.root,
       turretPivot: rig.turretPivot,
       barrelPivot: rig.barrelPivot,
+      recoilGroup: rig.recoilGroup,
+      recoilOffset: 0,
       hpBillboard,
       hpFill,
       tankClass,
@@ -589,10 +839,14 @@ export class TankScene {
 
   private readonly handlePointerLockChange = (): void => {
     this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    if (!this.pointerLocked) {
+      this.mouseDown = false;
+    }
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     this.sound.unlock();
+    if (!this.interactiveMode) return;
     this.keys.add(e.code);
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       this.sniperMode = !this.sniperMode;
@@ -611,6 +865,7 @@ export class TankScene {
   };
 
   private readonly handleMouseMove = (e: MouseEvent): void => {
+    if (!this.interactiveMode) return;
     if (!this.pointerLocked && !this.rightDragging) return;
     const sensitivity = this.sniperMode ? 0.0014 : 0.0026;
     this.cameraYaw -= e.movementX * sensitivity;
@@ -621,6 +876,7 @@ export class TankScene {
 
   private readonly handleMouseDown = (e: MouseEvent): void => {
     this.sound.unlock();
+    if (!this.interactiveMode) return;
     if (e.button === 0) {
       if (!this.pointerLocked) {
         this.renderer.domElement.requestPointerLock?.();
@@ -628,7 +884,6 @@ export class TankScene {
       this.mouseDown = true;
     } else if (e.button === 2) {
       if (this.pointerLocked) {
-        // Right-click while locked fires Medium tank Rocket Barrage!
         this.rocketsQueued = true;
       } else {
         this.rightDragging = true;
@@ -642,13 +897,14 @@ export class TankScene {
   };
 
   private readonly handleWheel = (e: WheelEvent): void => {
+    if (!this.interactiveMode) return;
     if (e.deltaY < 0) {
-      if (this.cameraDistance <= 9) {
+      if (this.cameraDistance <= 9.5) {
         this.sniperMode = true;
         this.camera.fov = 28;
         this.camera.updateProjectionMatrix();
       } else {
-        this.cameraDistance = Math.max(8.5, this.cameraDistance - 2.2);
+        this.cameraDistance = Math.max(9.0, this.cameraDistance - 2.2);
       }
     } else {
       if (this.sniperMode) {
@@ -656,7 +912,7 @@ export class TankScene {
         this.camera.fov = 58;
         this.camera.updateProjectionMatrix();
       } else {
-        this.cameraDistance = Math.min(26, this.cameraDistance + 2.2);
+        this.cameraDistance = Math.min(28, this.cameraDistance + 2.2);
       }
     }
   };
@@ -674,23 +930,24 @@ export class TankScene {
     const tz = selfVis.root.position.z;
     const muzzleH = TANK_CLASSES[selfVis.tankClass].muzzleHeight;
 
-    if (this.sniperMode) {
+    if (this.sniperMode && this.interactiveMode) {
       const lookPitch = -this.cameraPitch;
       const cosP = Math.cos(lookPitch);
       const dirX = Math.sin(this.cameraYaw) * cosP;
       const dirY = Math.sin(lookPitch);
       const dirZ = Math.cos(this.cameraYaw) * cosP;
 
-      this.camera.position.set(tx + dirX * 1.2, muzzleH + 0.55, tz + dirZ * 1.2);
+      this.camera.position.set(tx + dirX * 1.4, muzzleH + 0.65, tz + dirZ * 1.4);
       this.camera.lookAt(
         this.camera.position.x + dirX * 55,
         this.camera.position.y + dirY * 55,
         this.camera.position.z + dirZ * 55
       );
     } else {
-      const horizDist = Math.cos(this.cameraPitch) * this.cameraDistance;
+      const dist = selfVis.tankClass === 'heavy' ? this.cameraDistance + 3.0 : this.cameraDistance;
+      const horizDist = Math.cos(this.cameraPitch) * dist;
       const camX = tx - Math.sin(this.cameraYaw) * horizDist;
-      const camY = Math.max(2.3, 3.3 + Math.sin(this.cameraPitch) * this.cameraDistance);
+      const camY = Math.max(2.5, 3.6 + Math.sin(this.cameraPitch) * dist);
       const camZ = tz - Math.cos(this.cameraYaw) * horizDist;
 
       this.camera.position.set(camX, camY, camZ);
@@ -745,6 +1002,11 @@ export class TankScene {
   }
 
   private emitInput(): void {
+    if (!this.interactiveMode) {
+      this.sound.updateEngine(false);
+      return;
+    }
+
     const throttle =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
@@ -798,8 +1060,16 @@ export class TankScene {
       );
       vis.barrelPivot.rotation.x += (-vis.targetBarrelPitch - vis.barrelPivot.rotation.x) * smooth;
 
+      // Smooth gun barrel recoil recovery
+      if (vis.recoilOffset > 0.002) {
+        vis.recoilOffset = Math.max(0, vis.recoilOffset - dt * 2.2);
+        vis.recoilGroup.position.z = -vis.recoilOffset;
+      } else {
+        vis.recoilGroup.position.z = 0;
+      }
+
       if (vis.alive && vis.engineDamaged && this.smokeTimer > 0.18) {
-        this.spawnBurst(vis.root.position.x, 1.5, vis.root.position.z, 0x475569, 0.35, 0.65, 1);
+        this.spawnBurst(vis.root.position.x, 1.8, vis.root.position.z, 0x475569, 0.38, 0.65, 1);
       }
     }
     if (this.smokeTimer > 0.18) this.smokeTimer = 0;
@@ -811,7 +1081,8 @@ export class TankScene {
 
     for (const vis of this.tanks.values()) {
       if (vis.hpBillboard && vis.alive) {
-        vis.hpBillboard.position.set(vis.root.position.x, 3.45, vis.root.position.z);
+        const barHeight = vis.tankClass === 'heavy' ? 4.2 : vis.tankClass === 'light' ? 3.05 : 3.55;
+        vis.hpBillboard.position.set(vis.root.position.x, barHeight, vis.root.position.z);
         vis.hpBillboard.lookAt(this.camera.position);
       }
     }
