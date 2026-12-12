@@ -1,7 +1,11 @@
-export type Team = 'blue' | 'orange';
+import type { GameType, MapId, TankClass, Team } from './constants.js';
+
+export type { GameType, MapId, TankClass, Team };
 export type RoomMode = '1v1' | '2v2' | '7v7';
+export type RoomStatus = 'waiting' | 'countdown' | 'playing' | 'finished';
 export type ModuleName = 'tracks' | 'engine' | 'gun' | 'turret';
 export type ModuleStatus = 'ok' | 'damaged' | 'broken';
+export type ProjectileKind = 'shell' | 'rocket';
 
 export interface TankModules {
   tracks: ModuleStatus;
@@ -18,9 +22,10 @@ export interface PlayerInput {
   readonly seq: number;
   readonly throttle: number; // -1..1
   readonly turn: number; // -1..1
-  readonly turretYaw: number; // world-space desired turret yaw (radians)
+  readonly turretYaw: number; // world-space desired aim yaw (radians)
   readonly barrelPitch: number; // desired gun pitch (radians)
   readonly fire: boolean;
+  readonly fireRockets?: boolean;
   readonly repair?: boolean;
 }
 
@@ -28,6 +33,8 @@ export interface TankState {
   id: string;
   name: string;
   team: Team;
+  tankClass: TankClass;
+  pendingClass: TankClass;
   x: number;
   z: number;
   bodyYaw: number;
@@ -37,6 +44,7 @@ export interface TankState {
   maxHp: number;
   reloadRemaining: number;
   reloadTotal: number;
+  rocketCooldown: number;
   repairKitCooldown: number;
   modules: TankModules;
   alive: boolean;
@@ -50,6 +58,7 @@ export interface TankState {
 
 export interface ProjectileState {
   id: string;
+  kind: ProjectileKind;
   ownerId: string;
   team: Team;
   x: number;
@@ -58,20 +67,38 @@ export interface ProjectileState {
   vx: number;
   vy: number;
   vz: number;
+  gravity: number;
+  damage: number;
+  penetrationMm: number;
   ttl: number;
   bounced: boolean;
   distanceTraveled: number;
+}
+
+export interface FlagState {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  radius: number;
+  owner: Team | null;
+  // -1 = full axis, 0 = neutral, +1 = full allies
+  captureProgress: number;
+  contested: boolean;
 }
 
 export interface RoomSummary {
   readonly roomId: string;
   readonly name: string;
   readonly mode: RoomMode;
+  readonly gameType: GameType;
+  readonly mapId: MapId;
   readonly maxPerTeam: number;
-  readonly blueCount: number;
-  readonly orangeCount: number;
+  readonly alliesCount: number;
+  readonly axisCount: number;
   readonly humanCount: number;
-  readonly status: 'waiting' | 'playing' | 'finished';
+  readonly fillBots: boolean;
+  readonly status: RoomStatus;
   readonly createdAt: number;
 }
 
@@ -79,6 +106,7 @@ export type ImpactOutcome = 'penetration' | 'critical' | 'ricochet' | 'non_pen' 
 
 export interface HitEvent {
   readonly projectileId: string;
+  readonly projectileKind: ProjectileKind;
   readonly x: number;
   readonly y: number;
   readonly z: number;
@@ -95,14 +123,17 @@ export interface HitEvent {
 export interface MatchSummary {
   readonly roomId: string;
   readonly mode: RoomMode;
+  readonly gameType: GameType;
+  readonly mapId: MapId;
   readonly winner: Team | 'draw';
-  readonly blueScore: number;
-  readonly orangeScore: number;
+  readonly alliesScore: number;
+  readonly axisScore: number;
   readonly durationSeconds: number;
   readonly players: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
     readonly team: Team;
+    readonly tankClass: TankClass;
     readonly kills: number;
     readonly deaths: number;
     readonly damageDealt: number;
@@ -113,8 +144,17 @@ export interface MatchSummary {
 
 export type ClientMessage =
   | { type: 'list_rooms' }
-  | { type: 'create_room'; name: string; mode?: RoomMode; fillBots?: boolean; callsign?: string }
+  | {
+      type: 'create_room';
+      name: string;
+      mode?: RoomMode;
+      gameType?: GameType;
+      mapId?: MapId;
+      fillBots?: boolean;
+      callsign?: string;
+    }
   | { type: 'join_room'; roomId: string; callsign?: string }
+  | { type: 'select_class'; tankClass: TankClass }
   | { type: 'leave_room' }
   | { type: 'input'; input: PlayerInput }
   | { type: 'ping'; clientTime: number };
@@ -122,16 +162,27 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: 'welcome'; playerId: string; email: string; callsign: string; rooms: RoomSummary[] }
   | { type: 'rooms_list'; rooms: RoomSummary[] }
-  | { type: 'room_joined'; roomId: string; team: Team; roomName: string; mode: RoomMode; maxPerTeam: number }
+  | {
+      type: 'room_joined';
+      roomId: string;
+      team: Team;
+      roomName: string;
+      mode: RoomMode;
+      gameType: GameType;
+      mapId: MapId;
+      maxPerTeam: number;
+    }
   | {
       type: 'state';
       tick: number;
       serverTime: number;
-      status: 'waiting' | 'playing' | 'finished';
+      status: RoomStatus;
+      countdownRemaining: number;
       timeRemaining: number;
-      killsToWin: number;
-      blueScore: number;
-      orangeScore: number;
+      scoreToWin: number;
+      alliesScore: number;
+      axisScore: number;
+      flags: FlagState[];
       tanks: TankState[];
       projectiles: ProjectileState[];
       events: HitEvent[];

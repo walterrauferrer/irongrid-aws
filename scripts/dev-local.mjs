@@ -5,7 +5,7 @@ const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
 function run(label, args) {
   const child = spawn(npmCmd, args, {
-    stdio: 'inherit',
+    stdio: ['ignore', 'inherit', 'inherit'],
     shell: isWin,
   });
   child.on('exit', (code) => {

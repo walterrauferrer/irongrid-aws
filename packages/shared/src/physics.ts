@@ -1,26 +1,15 @@
 import {
-  ARENA_HALF,
-  ARMOR_FRONT_MM,
-  ARMOR_REAR_MM,
-  ARMOR_SIDE_MM,
   BARREL_MAX_PITCH,
   BARREL_MIN_PITCH,
   BARREL_PITCH_SPEED,
-  OBSTACLES,
-  Obstacle,
-  RICOCHET_ANGLE_DEG,
-  SHELL_BASE_PENETRATION,
+  MAPS,
   SHELL_CRIT_MULTIPLIER,
-  SHELL_DAMAGE,
-  SHELL_GRAVITY,
-  TANK_FORWARD_SPEED,
+  TANK_CLASSES,
   TANK_HEIGHT,
   TANK_HULL_HEIGHT,
-  TANK_RADIUS,
-  TANK_REVERSE_SPEED,
   TANK_TRACKS_HEIGHT,
-  TANK_TURN_SPEED,
-  TURRET_TURN_SPEED,
+  type MapDefinition,
+  type Obstacle,
 } from './constants.js';
 import type {
   ImpactOutcome,
@@ -66,14 +55,14 @@ export function createHealthyModules(): TankModules {
 export function resolveTankCollisions(
   x: number,
   z: number,
-  radius: number = TANK_RADIUS,
-  arenaHalf: number = ARENA_HALF,
-  obstacles: readonly Obstacle[] = OBSTACLES
+  radius: number,
+  map: MapDefinition = MAPS.fortress
 ): { x: number; z: number } {
+  const arenaHalf = map.arenaHalf;
   let nx = clamp(x, -arenaHalf + radius, arenaHalf - radius);
   let nz = clamp(z, -arenaHalf + radius, arenaHalf - radius);
 
-  for (const obs of obstacles) {
+  for (const obs of map.obstacles) {
     const closestX = clamp(nx, obs.x - obs.halfW, obs.x + obs.halfW);
     const closestZ = clamp(nz, obs.z - obs.halfD, obs.z + obs.halfD);
     const dx = nx - closestX;
@@ -105,14 +94,15 @@ export function resolveTankCollisions(
 }
 
 export function stepTankMotion(
-  tank: Pick<TankState, 'x' | 'z' | 'bodyYaw' | 'turretYaw' | 'barrelPitch' | 'modules'>,
+  tank: Pick<TankState, 'tankClass' | 'x' | 'z' | 'bodyYaw' | 'turretYaw' | 'barrelPitch' | 'modules'>,
   input: Pick<PlayerInput, 'throttle' | 'turn' | 'turretYaw' | 'barrelPitch'>,
-  dt: number
+  dt: number,
+  map: MapDefinition = MAPS.fortress
 ): void {
+  const spec = TANK_CLASSES[tank.tankClass];
   const throttle = clamp(input.throttle, -1, 1);
   const turn = clamp(input.turn, -1, 1);
 
-  // Module penalties!
   let moveMult = 1;
   let turnMult = 1;
   if (tank.modules.tracks === 'broken') {
@@ -131,23 +121,44 @@ export function stepTankMotion(
   const turretMult =
     tank.modules.turret === 'broken' ? 0.35 : tank.modules.turret === 'damaged' ? 0.55 : 1;
 
-  tank.bodyYaw = normalizeAngle(tank.bodyYaw + turn * TANK_TURN_SPEED * turnMult * dt);
+  tank.bodyYaw = normalizeAngle(tank.bodyYaw + turn * spec.turnSpeed * turnMult * dt);
 
-  const baseSpeed = throttle >= 0 ? throttle * TANK_FORWARD_SPEED : throttle * TANK_REVERSE_SPEED;
+  const baseSpeed = throttle >= 0 ? throttle * spec.forwardSpeed : throttle * spec.reverseSpeed;
   const speed = baseSpeed * moveMult;
   const nextX = tank.x + Math.sin(tank.bodyYaw) * speed * dt;
   const nextZ = tank.z + Math.cos(tank.bodyYaw) * speed * dt;
 
-  const resolved = resolveTankCollisions(nextX, nextZ);
+  const resolved = resolveTankCollisions(nextX, nextZ, spec.radius, map);
   tank.x = resolved.x;
   tank.z = resolved.z;
 
-  // Independent turret yaw & gun barrel elevation/depression
-  tank.turretYaw = rotateTowards(
-    tank.turretYaw,
-    input.turretYaw,
-    TURRET_TURN_SPEED * turretMult * dt
-  );
+  // Turreted tanks rotate 360 deg; turretless Tank Destroyers clamp gun traverse inside limited casemate arc!
+  if (spec.hasTurret) {
+    tank.turretYaw = rotateTowards(
+      tank.turretYaw,
+      input.turretYaw,
+      spec.turretTurnSpeed * turretMult * dt
+    );
+  } else {
+    const desiredRel = clamp(
+      normalizeAngle(input.turretYaw - tank.bodyYaw),
+      -spec.gunTraverseHalfArc,
+      spec.gunTraverseHalfArc
+    );
+    const clampedWorldTarget = normalizeAngle(tank.bodyYaw + desiredRel);
+    const stepped = rotateTowards(
+      tank.turretYaw,
+      clampedWorldTarget,
+      spec.turretTurnSpeed * turretMult * dt
+    );
+    const finalRel = clamp(
+      normalizeAngle(stepped - tank.bodyYaw),
+      -spec.gunTraverseHalfArc,
+      spec.gunTraverseHalfArc
+    );
+    tank.turretYaw = normalizeAngle(tank.bodyYaw + finalRel);
+  }
+
   const clampedTargetPitch = clamp(input.barrelPitch, BARREL_MIN_PITCH, BARREL_MAX_PITCH);
   const pitchDiff = clampedTargetPitch - tank.barrelPitch;
   const maxPitchStep = BARREL_PITCH_SPEED * dt;
@@ -162,7 +173,7 @@ export function pointInsideObstacle(
   x: number,
   y: number,
   z: number,
-  obstacles: readonly Obstacle[] = OBSTACLES
+  obstacles: readonly Obstacle[] = MAPS.fortress.obstacles
 ): boolean {
   for (const obs of obstacles) {
     if (
@@ -189,33 +200,30 @@ export interface ArmorResolution {
 }
 
 /**
- * World of Tanks / War Thunder-inspired armor angle, ricochet, track absorption & module damage.
+ * Class-aware Wunderwaffe armor, slope-based ricochet, track absorption & module damage.
  */
 export function resolveArmorImpact(proj: ProjectileState, target: TankState): ArmorResolution {
-  // Incoming horizontal direction vector (pointing FROM target TOWARD incoming shell)
+  const targetSpec = TANK_CLASSES[target.tankClass];
+
   const horizSpeed = Math.hypot(proj.vx, proj.vz) || 1;
   const inX = -proj.vx / horizSpeed;
   const inZ = -proj.vz / horizSpeed;
 
-  // Tank forward & right vectors in world XZ
   const fwdX = Math.sin(target.bodyYaw);
   const fwdZ = Math.cos(target.bodyYaw);
   const rightX = Math.cos(target.bodyYaw);
   const rightZ = -Math.sin(target.bodyYaw);
 
-  // Relative hit offset from tank center
   const relX = proj.x - target.x;
   const relZ = proj.z - target.z;
   const localForward = relX * fwdX + relZ * fwdZ;
   const localRight = relX * rightX + relZ * rightZ;
 
-  // Determine hit height zone: tracks (lower side), hull, or turret
-  const hitTurret = proj.y > TANK_HULL_HEIGHT;
-  const hitTracks = proj.y <= TANK_TRACKS_HEIGHT && Math.abs(localRight) > 0.95;
+  const hitTurret = targetSpec.hasTurret && proj.y > TANK_HULL_HEIGHT;
+  const hitTracks = proj.y <= TANK_TRACKS_HEIGHT && Math.abs(localRight) > targetSpec.radius * 0.48;
 
-  // Determine facing surface normal based on impact position on box (width 2.8, length 4.0)
-  const normForward = localForward / 2.0;
-  const normRight = localRight / 1.4;
+  const normForward = localForward / (targetSpec.radius * 1.15);
+  const normRight = localRight / (targetSpec.radius * 0.78);
   let face: 'front' | 'side' | 'rear';
   let normalX: number;
   let normalZ: number;
@@ -226,27 +234,26 @@ export function resolveArmorImpact(proj: ProjectileState, target: TankState): Ar
       face = 'front';
       normalX = fwdX;
       normalZ = fwdZ;
-      baseArmorMm = hitTurret ? ARMOR_FRONT_MM + 12 : ARMOR_FRONT_MM;
+      baseArmorMm = targetSpec.armorFrontMm;
     } else {
       face = 'rear';
       normalX = -fwdX;
       normalZ = -fwdZ;
-      baseArmorMm = hitTurret ? ARMOR_REAR_MM + 15 : ARMOR_REAR_MM;
+      baseArmorMm = targetSpec.armorRearMm;
     }
   } else {
     face = 'side';
     const sideSign = normRight >= 0 ? 1 : -1;
     normalX = rightX * sideSign;
     normalZ = rightZ * sideSign;
-    baseArmorMm = hitTurret ? ARMOR_SIDE_MM + 10 : ARMOR_SIDE_MM;
+    baseArmorMm = targetSpec.armorSideMm;
   }
 
-  // Incidence angle between incoming shell vector and armor plate normal (0 deg = flat, 90 deg = grazing)
-  const cosAngle = clamp(inX * normalX + inZ * normalZ, 0.05, 1);
+  const cosAngle = clamp(inX * normalX + inZ * normalZ, 0.08, 1);
   const angleDeg = (Math.acos(cosAngle) * 180) / Math.PI;
 
-  // Track absorption: low side shots can be eaten by tracks/suspension (0 HP dmg, tracks broken/damaged!)
-  if (hitTracks && face === 'side' && angleDeg > 32) {
+  // Track absorption (low angled side shots get eaten by tracks -> 0 HP dmg, tracks snapped!)
+  if (hitTracks && face === 'side' && angleDeg > 34) {
     return {
       outcome: 'absorbed',
       zone: 'tracks',
@@ -255,13 +262,13 @@ export function resolveArmorImpact(proj: ProjectileState, target: TankState): Ar
     };
   }
 
-  // Ricochet check: oblique angle on front or side armor deflects shell physically!
-  if (!proj.bounced && face !== 'rear' && angleDeg >= RICOCHET_ANGLE_DEG) {
-    // Reflect horizontal velocity off armor normal: v' = v - 2(v·n)n
+  // Ricochet check (sloped Medium/TD bounce at shallower angles than boxy Heavy!)
+  const ricochetThreshold = face === 'front' ? targetSpec.ricochetAngleDeg : 68;
+  if (!proj.bounced && proj.kind === 'shell' && face !== 'rear' && angleDeg >= ricochetThreshold) {
     const vDotN = proj.vx * normalX + proj.vz * normalZ;
     const rx = (proj.vx - 2 * vDotN * normalX) * 0.65;
     const rz = (proj.vz - 2 * vDotN * normalZ) * 0.65;
-    const ry = Math.abs(proj.vy) * 0.5 + 8;
+    const ry = Math.abs(proj.vy) * 0.45 + 8.5;
     return {
       outcome: 'ricochet',
       zone: hitTurret ? 'turret' : face,
@@ -272,12 +279,11 @@ export function resolveArmorImpact(proj: ProjectileState, target: TankState): Ar
     };
   }
 
-  // Effective armor vs shell penetration (with slight distance falloff)
-  const effectiveArmorMm = baseArmorMm / cosAngle;
-  const penetrationMm = Math.max(
-    65,
-    SHELL_BASE_PENETRATION - proj.distanceTraveled * 0.25
-  );
+  // Effective armor vs shell/rocket penetration
+  // Keep flat front shots true to class table (Light 68 vs Med 102/Heavy 155, Med 118 vs Heavy 155, TD 188 vs Heavy 155!)
+  const effectiveArmorMm = baseArmorMm / Math.max(0.42, cosAngle);
+  const falloff = proj.kind === 'rocket' ? 0 : proj.distanceTraveled * 0.14;
+  const penetrationMm = Math.max(35, proj.penetrationMm - falloff);
 
   if (effectiveArmorMm > penetrationMm) {
     return {
@@ -287,9 +293,9 @@ export function resolveArmorImpact(proj: ProjectileState, target: TankState): Ar
     };
   }
 
-  // Penetration! Calculate damage & contextual module damage
+  // Penetration!
   const isCritical = face === 'rear';
-  const damage = Math.round(SHELL_DAMAGE * (isCritical ? SHELL_CRIT_MULTIPLIER : 1));
+  const damage = Math.round(proj.damage * (isCritical ? SHELL_CRIT_MULTIPLIER : 1));
 
   let damagedModule: ModuleName | undefined;
   if (face === 'rear') {
@@ -298,6 +304,8 @@ export function resolveArmorImpact(proj: ProjectileState, target: TankState): Ar
     damagedModule = 'tracks';
   } else if (hitTurret) {
     damagedModule = face === 'front' ? 'gun' : 'turret';
+  } else if (!targetSpec.hasTurret && face === 'front' && proj.y > 1.05) {
+    damagedModule = 'gun';
   } else if (face === 'side' && Math.abs(localForward) > 0.7) {
     damagedModule = localForward < 0 ? 'engine' : 'tracks';
   }
@@ -313,7 +321,8 @@ export function resolveArmorImpact(proj: ProjectileState, target: TankState): Ar
 export function stepProjectile(
   proj: ProjectileState,
   tanks: readonly TankState[],
-  dt: number
+  dt: number,
+  map: MapDefinition = MAPS.fortress
 ): { hit: 'none' | 'ground' | 'obstacle' | 'tank'; target?: TankState } {
   const substeps = 4;
   const subDt = dt / substeps;
@@ -321,27 +330,28 @@ export function stepProjectile(
   for (let i = 0; i < substeps; i++) {
     const prevX = proj.x;
     const prevZ = proj.z;
-    proj.vy -= SHELL_GRAVITY * subDt;
+    proj.vy -= proj.gravity * subDt;
     proj.x += proj.vx * subDt;
     proj.y += proj.vy * subDt;
     proj.z += proj.vz * subDt;
     proj.distanceTraveled += Math.hypot(proj.x - prevX, proj.z - prevZ);
 
-    if (proj.y <= 0 || Math.abs(proj.x) > ARENA_HALF || Math.abs(proj.z) > ARENA_HALF) {
+    if (proj.y <= 0 || Math.abs(proj.x) > map.arenaHalf || Math.abs(proj.z) > map.arenaHalf) {
       proj.y = Math.max(0, proj.y);
       return { hit: 'ground' };
     }
 
-    if (pointInsideObstacle(proj.x, proj.y, proj.z)) {
+    if (pointInsideObstacle(proj.x, proj.y, proj.z, map.obstacles)) {
       return { hit: 'obstacle' };
     }
 
     for (const tank of tanks) {
       if (!tank.alive || tank.id === proj.ownerId || tank.team === proj.team) continue;
       if (proj.y < 0 || proj.y > TANK_HEIGHT + 0.35) continue;
+      const r = TANK_CLASSES[tank.tankClass].radius + 0.35;
       const dx = proj.x - tank.x;
       const dz = proj.z - tank.z;
-      if (dx * dx + dz * dz <= (TANK_RADIUS + 0.35) * (TANK_RADIUS + 0.35)) {
+      if (dx * dx + dz * dz <= r * r) {
         return { hit: 'tank', target: tank };
       }
     }

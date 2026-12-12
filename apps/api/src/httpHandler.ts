@@ -70,8 +70,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       region: REGION,
       totalMatches,
       totalKills: Number(m.totalKills || 0),
-      blueWins: Number(m.blueWins || 0),
-      orangeWins: Number(m.orangeWins || 0),
+      alliesWins: Number(m.alliesWins || m.blueWins || 0),
+      axisWins: Number(m.axisWins || m.orangeWins || 0),
       avgDurationSeconds: totalMatches > 0 ? Math.round(totalDurationSeconds / totalMatches) : 0,
       estimatedCostPerHourUsd: 0.0325,
     });

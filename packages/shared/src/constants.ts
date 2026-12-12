@@ -1,3 +1,8 @@
+export type Team = 'allies' | 'axis';
+export type TankClass = 'light' | 'medium' | 'heavy' | 'td';
+export type GameType = 'elimination' | 'capture';
+export type MapId = 'fortress' | 'flag_valley';
+
 export interface Obstacle {
   readonly id: string;
   readonly x: number;
@@ -5,76 +10,270 @@ export interface Obstacle {
   readonly halfW: number;
   readonly halfD: number;
   readonly height: number;
-  readonly kind?: 'bunker' | 'wall' | 'low-cover';
+  readonly kind?: 'bunker' | 'wall' | 'low-cover' | 'pillar';
 }
 
-export const ARENA_SIZE = 140;
-export const ARENA_HALF = ARENA_SIZE / 2;
+export interface FlagDefinition {
+  readonly id: string;
+  readonly label: string;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+}
 
-// Medium tactical arena designed for 4 players (2v2) and scalable up to 7v7
-export const OBSTACLES: readonly Obstacle[] = [
-  // Central fortress split into two pillars creating a contested center corridor
-  { id: 'center-west', x: -10, z: 0, halfW: 6, halfD: 4.5, height: 4.6, kind: 'bunker' },
-  { id: 'center-east', x: 10, z: 0, halfW: 6, halfD: 4.5, height: 4.6, kind: 'bunker' },
+export interface MapDefinition {
+  readonly id: MapId;
+  readonly name: string;
+  readonly arenaSize: number;
+  readonly arenaHalf: number;
+  readonly obstacles: readonly Obstacle[];
+  readonly flags: readonly FlagDefinition[];
+  readonly alliesSpawnZ: number;
+  readonly axisSpawnZ: number;
+}
 
-  // Hull-down low covers north/south of center (protects hull, lets turret peek!)
-  { id: 'hulldown-north', x: 0, z: -18, halfW: 7, halfD: 1.8, height: 1.35, kind: 'low-cover' },
-  { id: 'hulldown-south', x: 0, z: 18, halfW: 7, halfD: 1.8, height: 1.35, kind: 'low-cover' },
+export interface TankClassSpec {
+  readonly id: TankClass;
+  readonly label: string;
+  readonly role: string;
+  readonly axisName: string;
+  readonly alliesName: string;
+  readonly maxHp: number;
+  readonly forwardSpeed: number;
+  readonly reverseSpeed: number;
+  readonly turnSpeed: number;
+  readonly hasTurret: boolean;
+  readonly turretTurnSpeed: number;
+  readonly gunTraverseHalfArc: number; // radians for turretless TD (Math.PI for turreted)
+  readonly reloadSeconds: number;
+  readonly shellSpeed: number;
+  readonly shellGravity: number;
+  readonly shellDamage: number;
+  readonly penetrationMm: number;
+  readonly armorFrontMm: number;
+  readonly armorSideMm: number;
+  readonly armorRearMm: number;
+  readonly ricochetAngleDeg: number; // sloped armor bounces more easily!
+  readonly hasRockets: boolean;
+  readonly radius: number;
+  readonly muzzleHeight: number;
+  readonly muzzleOffset: number;
+}
 
-  // Symmetrical flanking walls for sidescraping & angled armor duels
-  { id: 'flank-nw', x: -34, z: -22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
-  { id: 'flank-ne', x: 34, z: -22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
-  { id: 'flank-sw', x: -34, z: 22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
-  { id: 'flank-se', x: 34, z: 22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
+export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
+  light: {
+    id: 'light',
+    label: 'Ligero',
+    role: 'Exploración y flanqueo veloz · Alto DPS · Penetra laterales y retaguardia',
+    axisName: 'Kugelblitz',
+    alliesName: 'Gyro-Strike',
+    maxHp: 110,
+    forwardSpeed: 17.5,
+    reverseSpeed: 10.5,
+    turnSpeed: 2.65,
+    hasTurret: true,
+    turretTurnSpeed: 4.3,
+    gunTraverseHalfArc: Math.PI,
+    reloadSeconds: 0.85,
+    shellSpeed: 64,
+    shellGravity: 12.5,
+    shellDamage: 20,
+    penetrationMm: 68, // Pens Light everywhere, Med/TD sides & rear, Heavy REAR only!
+    armorFrontMm: 42,
+    armorSideMm: 30,
+    armorRearMm: 20,
+    ricochetAngleDeg: 66,
+    hasRockets: false,
+    radius: 1.65,
+    muzzleHeight: 1.68,
+    muzzleOffset: 2.75,
+  },
+  medium: {
+    id: 'medium',
+    label: 'Mediano',
+    role: 'Blindaje inclinado equilibrado · Salva de 5 cohetes imprecisos [F]',
+    axisName: 'Panzer-Wurf E-45',
+    alliesName: 'T69-Calliope',
+    maxHp: 165,
+    forwardSpeed: 13.2,
+    reverseSpeed: 7.5,
+    turnSpeed: 2.0,
+    hasTurret: true,
+    turretTurnSpeed: 2.9,
+    gunTraverseHalfArc: Math.PI,
+    reloadSeconds: 2.1,
+    shellSpeed: 64,
+    shellGravity: 12.0,
+    shellDamage: 42,
+    penetrationMm: 118, // Bounces off Heavy front (155mm), pens Heavy side/rear & Med/TD!
+    armorFrontMm: 102,
+    armorSideMm: 55,
+    armorRearMm: 28,
+    ricochetAngleDeg: 61, // Sloped glacis!
+    hasRockets: true,
+    radius: 1.9,
+    muzzleHeight: 1.78,
+    muzzleOffset: 3.15,
+  },
+  heavy: {
+    id: 'heavy',
+    label: 'Pesado',
+    role: 'Asalto blindado recto · Aguanta Medianos de frente · Alto daño, lento',
+    axisName: 'VK-45P Koloss',
+    alliesName: 'TOG-W Leviathan',
+    maxHp: 265,
+    forwardSpeed: 8.8,
+    reverseSpeed: 5.0,
+    turnSpeed: 1.25,
+    hasTurret: true,
+    turretTurnSpeed: 1.75,
+    gunTraverseHalfArc: Math.PI,
+    reloadSeconds: 3.5,
+    shellSpeed: 60,
+    shellGravity: 13.0,
+    shellDamage: 62,
+    penetrationMm: 142, // Stronger than Med, still struggles vs Heavy front (155mm) unless flanking!
+    armorFrontMm: 155,
+    armorSideMm: 90,
+    armorRearMm: 55,
+    ricochetAngleDeg: 70, // Boxy flat armor — must angle hull!
+    hasRockets: false,
+    radius: 2.2,
+    muzzleHeight: 1.95,
+    muzzleOffset: 3.65,
+  },
+  td: {
+    id: 'td',
+    label: 'Cazatanques',
+    role: 'Sin torreta · Blindaje inclinado · Penetra Pesados de frente · Mínima caída',
+    axisName: 'StuG-X Viper',
+    alliesName: 'SU-85X Molot',
+    maxHp: 145,
+    forwardSpeed: 11.8,
+    reverseSpeed: 6.8,
+    turnSpeed: 1.75,
+    hasTurret: false,
+    turretTurnSpeed: 2.4,
+    gunTraverseHalfArc: 0.25, // ~14.3 deg each side (turretless casemate!)
+    reloadSeconds: 3.1,
+    shellSpeed: 90, // High-velocity sniper shell!
+    shellGravity: 5.0, // Minimal ballistic drop!
+    shellDamage: 68,
+    penetrationMm: 188, // Punches straight through Heavy front (155mm)!
+    armorFrontMm: 118,
+    armorSideMm: 48,
+    armorRearMm: 25,
+    ricochetAngleDeg: 57, // Steeply sloped casemate bounces easily!
+    hasRockets: false,
+    radius: 1.9,
+    muzzleHeight: 1.48,
+    muzzleOffset: 3.6,
+  },
+};
 
-  // Mid-flank angled cover blocks
-  { id: 'mid-west', x: -46, z: 0, halfW: 4, halfD: 6, height: 3.4, kind: 'wall' },
-  { id: 'mid-east', x: 46, z: 0, halfW: 4, halfD: 6, height: 3.4, kind: 'wall' },
+export const ROCKET_SALVO_COUNT = 5;
+export const ROCKET_SALVO_INTERVAL = 0.13;
+export const ROCKET_COOLDOWN_SECONDS = 14;
+export const ROCKET_SPEED = 46;
+export const ROCKET_GRAVITY = 7.5;
+export const ROCKET_DAMAGE = 18;
+export const ROCKET_PENETRATION_MM = 82;
+export const ROCKET_SPREAD_RAD = 0.095; // Deliberately imprecise barrage!
 
-  // Spawn shields so players can't be sniped instantly on respawn
-  { id: 'spawn-north', x: 0, z: -44, halfW: 11, halfD: 2.2, height: 3.8, kind: 'wall' },
-  { id: 'spawn-south', x: 0, z: 44, halfW: 11, halfD: 2.2, height: 3.8, kind: 'wall' },
-];
+export const MAPS: Record<MapId, MapDefinition> = {
+  fortress: {
+    id: 'fortress',
+    name: 'Fortaleza Central',
+    arenaSize: 140,
+    arenaHalf: 70,
+    alliesSpawnZ: 54,
+    axisSpawnZ: -54,
+    flags: [],
+    obstacles: [
+      { id: 'center-west', x: -10, z: 0, halfW: 6, halfD: 4.5, height: 4.6, kind: 'bunker' },
+      { id: 'center-east', x: 10, z: 0, halfW: 6, halfD: 4.5, height: 4.6, kind: 'bunker' },
+      { id: 'hulldown-north', x: 0, z: -18, halfW: 7, halfD: 1.8, height: 1.3, kind: 'low-cover' },
+      { id: 'hulldown-south', x: 0, z: 18, halfW: 7, halfD: 1.8, height: 1.3, kind: 'low-cover' },
+      { id: 'flank-nw', x: -34, z: -22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
+      { id: 'flank-ne', x: 34, z: -22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
+      { id: 'flank-sw', x: -34, z: 22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
+      { id: 'flank-se', x: 34, z: 22, halfW: 5, halfD: 10, height: 4.2, kind: 'wall' },
+      { id: 'mid-west', x: -46, z: 0, halfW: 4, halfD: 6, height: 3.4, kind: 'wall' },
+      { id: 'mid-east', x: 46, z: 0, halfW: 4, halfD: 6, height: 3.4, kind: 'wall' },
+      { id: 'spawn-north', x: 0, z: -44, halfW: 11, halfD: 2.2, height: 3.8, kind: 'wall' },
+      { id: 'spawn-south', x: 0, z: 44, halfW: 11, halfD: 2.2, height: 3.8, kind: 'wall' },
+    ],
+  },
+  flag_valley: {
+    id: 'flag_valley',
+    name: 'Valle de Banderas',
+    arenaSize: 160,
+    arenaHalf: 80,
+    alliesSpawnZ: 64,
+    axisSpawnZ: -64,
+    flags: [
+      { id: 'flag-a', label: 'A', x: -48, z: 0, radius: 10.5 },
+      { id: 'flag-b', label: 'B', x: 0, z: 0, radius: 11.0 },
+      { id: 'flag-c', label: 'C', x: 48, z: 0, radius: 10.5 },
+    ],
+    obstacles: [
+      // West Ruins around Flag A (Heavy/Medium brawling)
+      { id: 'a-cover-n', x: -48, z: -16, halfW: 8, halfD: 2.2, height: 3.8, kind: 'wall' },
+      { id: 'a-cover-s', x: -48, z: 16, halfW: 8, halfD: 2.2, height: 3.8, kind: 'wall' },
+      { id: 'a-cover-in', x: -31, z: 0, halfW: 2.5, halfD: 9, height: 4.2, kind: 'bunker' },
+
+      // Center Plaza around Flag B (TD sniper sightlines + hull-down berms)
+      { id: 'b-berm-n', x: 0, z: -17, halfW: 8, halfD: 1.8, height: 1.3, kind: 'low-cover' },
+      { id: 'b-berm-s', x: 0, z: 17, halfW: 8, halfD: 1.8, height: 1.3, kind: 'low-cover' },
+      { id: 'b-pillar-nw', x: -16, z: -13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
+      { id: 'b-pillar-ne', x: 16, z: -13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
+      { id: 'b-pillar-sw', x: -16, z: 13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
+      { id: 'b-pillar-se', x: 16, z: 13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
+
+      // East Flank Pass around Flag C (Fast Light & Medium duels)
+      { id: 'c-cover-in', x: 31, z: 0, halfW: 2.5, halfD: 9, height: 4.0, kind: 'bunker' },
+      { id: 'c-pillar-n', x: 54, z: -18, halfW: 4.5, halfD: 4.5, height: 3.4, kind: 'pillar' },
+      { id: 'c-pillar-s', x: 54, z: 18, halfW: 4.5, halfD: 4.5, height: 3.4, kind: 'pillar' },
+
+      // Spawn cover walls
+      { id: 'fv-spawn-n1', x: -22, z: -48, halfW: 9, halfD: 2.2, height: 3.8, kind: 'wall' },
+      { id: 'fv-spawn-n2', x: 22, z: -48, halfW: 9, halfD: 2.2, height: 3.8, kind: 'wall' },
+      { id: 'fv-spawn-s1', x: -22, z: 48, halfW: 9, halfD: 2.2, height: 3.8, kind: 'wall' },
+      { id: 'fv-spawn-s2', x: 22, z: 48, halfW: 9, halfD: 2.2, height: 3.8, kind: 'wall' },
+    ],
+  },
+};
+
+// Backwards-compatible defaults
+export const ARENA_SIZE = MAPS.fortress.arenaSize;
+export const ARENA_HALF = MAPS.fortress.arenaHalf;
+export const OBSTACLES = MAPS.fortress.obstacles;
 
 export const TICK_RATE = 20;
 export const TICK_DT = 1 / TICK_RATE;
 
-export const TANK_RADIUS = 1.95;
 export const TANK_HEIGHT = 2.45;
 export const TANK_HULL_HEIGHT = 1.25;
 export const TANK_TRACKS_HEIGHT = 0.72;
 export const TANK_MUZZLE_HEIGHT = 1.78;
-export const TANK_MUZZLE_OFFSET = 3.25;
+export const BARREL_MIN_PITCH = -0.14;
+export const BARREL_MAX_PITCH = 0.38;
+export const BARREL_PITCH_SPEED = 1.65;
 
-export const TANK_MAX_HP = 150;
-export const TANK_FORWARD_SPEED = 12.5;
-export const TANK_REVERSE_SPEED = 7.0;
-export const TANK_TURN_SPEED = 1.95;
-export const TURRET_TURN_SPEED = 2.8;
-export const BARREL_MIN_PITCH = -0.14; // -8 deg depression
-export const BARREL_MAX_PITCH = 0.38; // +22 deg elevation
-export const BARREL_PITCH_SPEED = 1.6;
-
-export const RELOAD_SECONDS = 2.0;
-export const SHELL_SPEED = 62;
-export const SHELL_GRAVITY = 12.5;
-export const SHELL_DAMAGE = 40;
 export const SHELL_CRIT_MULTIPLIER = 1.35;
-export const SHELL_BASE_PENETRATION = 115; // mm
-export const SHELL_MAX_TTL = 4.5;
+export const SHELL_MAX_TTL = 4.8;
 
-// Armor thicknesses (mm)
-export const ARMOR_FRONT_MM = 92;
-export const ARMOR_SIDE_MM = 56;
-export const ARMOR_REAR_MM = 28;
-export const RICOCHET_ANGLE_DEG = 67; // oblique impacts above this angle ricochet!
-
-// Module repair timers
 export const MODULE_AUTO_REPAIR_SECONDS = 7.5;
 export const REPAIR_KIT_COOLDOWN_SECONDS = 20;
 
-export const RESPAWN_SECONDS = 3.5;
+export const COUNTDOWN_SECONDS = 8;
+export const RESPAWN_SECONDS = 5;
+
 export const KILLS_TO_WIN_1V1 = 5;
 export const KILLS_TO_WIN_2V2 = 10;
 export const KILLS_TO_WIN_7V7 = 25;
+export const CAPTURE_POINTS_TO_WIN = 500;
+export const FLAG_CAPTURE_SPEED = 0.18; // ~5.5s to capture from 0 to 1
+export const FLAG_POINTS_PER_SECOND = 2.2;
+export const CAPTURE_KILL_BONUS = 15;
 export const MATCH_DURATION_SECONDS = 240;

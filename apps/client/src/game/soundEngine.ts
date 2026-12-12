@@ -86,6 +86,24 @@ export class SoundEngine {
     this.playNoiseBurst(0.22, 950, volume * 0.75);
   }
 
+  public playRocketLaunch(volume = 0.22): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.18);
+    gain.gain.setValueAtTime(volume * 0.6, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+
+    this.playNoiseBurst(0.24, 2400, volume);
+  }
+
   public playRicochet(): void {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

@@ -5,17 +5,23 @@ import type { EventBridgeEvent } from 'aws-lambda';
 
 interface MatchCompletedDetail {
   roomId: string;
-  winner: 'blue' | 'orange' | 'draw';
-  blueScore: number;
-  orangeScore: number;
+  mode: string;
+  gameType: string;
+  mapId: string;
+  winner: 'allies' | 'axis' | 'draw';
+  alliesScore: number;
+  axisScore: number;
   durationSeconds: number;
   completedAt: string;
   players: Array<{
     id: string;
     name: string;
-    team: 'blue' | 'orange';
+    team: 'allies' | 'axis';
+    tankClass: string;
     kills: number;
     deaths: number;
+    damageDealt: number;
+    bounces: number;
     isBot: boolean;
   }>;
 }
@@ -31,23 +37,23 @@ export async function handler(
   event: EventBridgeEvent<'MatchCompleted', MatchCompletedDetail>
 ): Promise<void> {
   const detail = event.detail;
-  const totalKills = (detail.blueScore || 0) + (detail.orangeScore || 0);
-  const blueWin = detail.winner === 'blue' ? 1 : 0;
-  const orangeWin = detail.winner === 'orange' ? 1 : 0;
+  const totalKills = (detail.players || []).reduce((acc, p) => acc + (p.kills || 0), 0);
+  const alliesWin = detail.winner === 'allies' ? 1 : 0;
+  const axisWin = detail.winner === 'axis' ? 1 : 0;
 
   await ddb.send(
     new UpdateCommand({
       TableName: TABLE_NAME,
       Key: { PK: 'METRICS#GLOBAL', SK: 'SUMMARY' },
       UpdateExpression:
-        'SET updatedAt = :now ADD totalMatches :m, totalKills :k, totalDurationSeconds :d, blueWins :bw, orangeWins :ow',
+        'SET updatedAt = :now ADD totalMatches :m, totalKills :k, totalDurationSeconds :d, alliesWins :aw, axisWins :xw',
       ExpressionAttributeValues: {
         ':now': new Date().toISOString(),
         ':m': 1,
         ':k': totalKills,
         ':d': Number(detail.durationSeconds || 0),
-        ':bw': blueWin,
-        ':ow': orangeWin,
+        ':aw': alliesWin,
+        ':xw': axisWin,
       },
     })
   );

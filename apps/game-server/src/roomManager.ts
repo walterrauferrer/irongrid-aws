@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import type { RoomMode, RoomSummary, ServerMessage, Team } from '@irongrid/shared';
+import type { GameType, MapId, RoomMode, RoomSummary, ServerMessage, Team } from '@irongrid/shared';
 import { GameRoom, type ConnectedPlayer } from './gameRoom.js';
 
 export class RoomManager {
@@ -39,16 +39,23 @@ export class RoomManager {
   public createRoom(
     name: string,
     creator: ConnectedPlayer,
-    options?: { mode?: RoomMode; fillBots?: boolean }
+    options?: { mode?: RoomMode; gameType?: GameType; mapId?: MapId; fillBots?: boolean }
   ): { room: GameRoom; team: Team } | null {
     this.leaveCurrentRoom(creator.id);
 
     const mode: RoomMode = options?.mode ?? '2v2';
+    const gameType: GameType = options?.gameType ?? 'capture';
+    const mapId: MapId =
+      options?.mapId ?? (gameType === 'capture' ? 'flag_valley' : 'fortress');
     const fillBots = options?.fillBots ?? true;
     const roomId = `room-${crypto.randomBytes(3).toString('hex')}`;
-    const cleanName = (name || `Arena ${mode.toUpperCase()}`).trim().slice(0, 32);
+    const cleanName = (
+      name || `${gameType === 'capture' ? 'Banderas' : 'Eliminación'} ${mode.toUpperCase()}`
+    )
+      .trim()
+      .slice(0, 32);
 
-    const room = new GameRoom(roomId, cleanName, mode, fillBots, () => {
+    const room = new GameRoom(roomId, cleanName, mode, gameType, mapId, fillBots, () => {
       this.broadcastRooms();
     });
     this.rooms.set(roomId, room);

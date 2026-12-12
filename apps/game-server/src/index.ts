@@ -154,7 +154,12 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
         const created = roomManager.createRoom(
           msg.name,
           { id: ctx.playerId, name: displayName, ws },
-          { mode: msg.mode ?? '2v2', fillBots: msg.fillBots ?? true }
+          {
+            mode: msg.mode ?? '2v2',
+            gameType: msg.gameType ?? 'capture',
+            mapId: msg.mapId,
+            fillBots: msg.fillBots ?? true,
+          }
         );
         if (!created) {
           send(ws, { type: 'error', message: 'No se pudo crear la sala' });
@@ -166,6 +171,8 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
           team: created.team,
           roomName: created.room.name,
           mode: created.room.mode,
+          gameType: created.room.gameType,
+          mapId: created.room.mapId,
           maxPerTeam: created.room.maxPerTeam,
         });
         break;
@@ -188,8 +195,18 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
           team: joined.team,
           roomName: joined.room.name,
           mode: joined.room.mode,
+          gameType: joined.room.gameType,
+          mapId: joined.room.mapId,
           maxPerTeam: joined.room.maxPerTeam,
         });
+        break;
+      }
+
+      case 'select_class': {
+        const room = roomManager.getPlayerRoom(ctx.playerId);
+        if (room) {
+          room.selectClass(ctx.playerId, msg.tankClass);
+        }
         break;
       }
 

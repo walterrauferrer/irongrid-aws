@@ -1,20 +1,29 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
+  CAPTURE_KILL_BONUS,
+  CAPTURE_POINTS_TO_WIN,
+  COUNTDOWN_SECONDS,
+  FLAG_CAPTURE_SPEED,
+  FLAG_POINTS_PER_SECOND,
   KILLS_TO_WIN_1V1,
   KILLS_TO_WIN_2V2,
   KILLS_TO_WIN_7V7,
+  MAPS,
   MATCH_DURATION_SECONDS,
   MODULE_AUTO_REPAIR_SECONDS,
-  RELOAD_SECONDS,
   REPAIR_KIT_COOLDOWN_SECONDS,
   RESPAWN_SECONDS,
-  SHELL_GRAVITY,
+  ROCKET_COOLDOWN_SECONDS,
+  ROCKET_DAMAGE,
+  ROCKET_GRAVITY,
+  ROCKET_PENETRATION_MM,
+  ROCKET_SALVO_COUNT,
+  ROCKET_SALVO_INTERVAL,
+  ROCKET_SPEED,
+  ROCKET_SPREAD_RAD,
   SHELL_MAX_TTL,
-  SHELL_SPEED,
-  TANK_MAX_HP,
-  TANK_MUZZLE_HEIGHT,
-  TANK_MUZZLE_OFFSET,
+  TANK_CLASSES,
   TICK_DT,
   TICK_RATE,
   clamp,
@@ -24,14 +33,20 @@ import {
   resolveArmorImpact,
   stepProjectile,
   stepTankMotion,
+  type FlagState,
+  type GameType,
   type HitEvent,
+  type MapDefinition,
+  type MapId,
   type MatchSummary,
   type ModuleName,
   type PlayerInput,
   type ProjectileState,
   type RoomMode,
+  type RoomStatus,
   type RoomSummary,
   type ServerMessage,
+  type TankClass,
   type TankState,
   type Team,
 } from '@irongrid/shared';
@@ -43,6 +58,11 @@ export interface ConnectedPlayer {
   readonly ws: WebSocket;
 }
 
+interface PendingRocketSalvo {
+  remaining: number;
+  timer: number;
+}
+
 const DEFAULT_INPUT: PlayerInput = {
   seq: 0,
   throttle: 0,
@@ -50,10 +70,13 @@ const DEFAULT_INPUT: PlayerInput = {
   turretYaw: 0,
   barrelPitch: 0,
   fire: false,
+  fireRockets: false,
   repair: false,
 };
 
-const BOT_NAMES = ['Bot-Tiger', 'Bot-Panther', 'Bot-Sherman', 'Bot-T34', 'Bot-Leopard', 'Bot-KV1', 'Bot-IS3', 'Bot-Centurion', 'Bot-Abrams', 'Bot-Merkava', 'Bot-Maus', 'Bot-Cromwell', 'Bot-Patton', 'Bot-Walker'];
+const ALLIES_BOT_NAMES = ['T69-Bravo', 'TOG-King', 'Molot-7', 'Gyro-Fox', 'Sherman-X', 'Cromwell-2', 'Patton-9'];
+const AXIS_BOT_NAMES = ['Kugel-01', 'E45-Wurf', 'Koloss-P', 'Viper-X', 'Panther-4', 'Sturm-8', 'Maus-V2'];
+const CLASS_ROTATION: readonly TankClass[] = ['medium', 'heavy', 'td', 'light'];
 
 export function maxPerTeamForMode(mode: RoomMode): number {
   if (mode === '7v7') return 7;
@@ -61,7 +84,8 @@ export function maxPerTeamForMode(mode: RoomMode): number {
   return 1;
 }
 
-function killsToWinForMode(mode: RoomMode): number {
+function scoreToWinForRoom(mode: RoomMode, gameType: GameType): number {
+  if (gameType === 'capture') return CAPTURE_POINTS_TO_WIN;
   if (mode === '7v7') return KILLS_TO_WIN_7V7;
   if (mode === '2v2') return KILLS_TO_WIN_2V2;
   return KILLS_TO_WIN_1V1;
@@ -71,23 +95,29 @@ export class GameRoom {
   public readonly roomId: string;
   public readonly name: string;
   public readonly mode: RoomMode;
+  public readonly gameType: GameType;
+  public readonly mapId: MapId;
+  public readonly map: MapDefinition;
   public readonly maxPerTeam: number;
   public readonly fillBots: boolean;
-  public readonly killsToWin: number;
+  public readonly scoreToWin: number;
   public readonly createdAt: number = Date.now();
-  public status: 'waiting' | 'playing' | 'finished' = 'waiting';
+  public status: RoomStatus = 'waiting';
 
   private readonly clients = new Map<string, ConnectedPlayer>();
   private readonly tanks = new Map<string, TankState>();
   private readonly inputs = new Map<string, PlayerInput>();
   private readonly botLanes = new Map<string, number>();
+  private readonly rocketSalvos = new Map<string, PendingRocketSalvo>();
+  private readonly flags: FlagState[];
   private projectiles: ProjectileState[] = [];
 
   private tickCount = 0;
   private botCounter = 0;
+  private countdownRemaining = COUNTDOWN_SECONDS;
   private timeRemaining = MATCH_DURATION_SECONDS;
-  private blueScore = 0;
-  private orangeScore = 0;
+  private alliesScore = 0;
+  private axisScore = 0;
   private matchStartTime = 0;
   private lastHumanTime = Date.now();
   private loopHandle: ReturnType<typeof setInterval> | null = null;
@@ -97,16 +127,32 @@ export class GameRoom {
     roomId: string,
     name: string,
     mode: RoomMode,
+    gameType: GameType,
+    mapId: MapId,
     fillBots: boolean,
     onChange: () => void
   ) {
     this.roomId = roomId;
     this.name = name;
     this.mode = mode;
+    this.gameType = gameType;
+    this.mapId = mapId;
+    this.map = MAPS[mapId];
     this.maxPerTeam = maxPerTeamForMode(mode);
-    this.killsToWin = killsToWinForMode(mode);
+    this.scoreToWin = scoreToWinForRoom(mode, gameType);
     this.fillBots = fillBots;
     this.onChange = onChange;
+
+    this.flags = this.map.flags.map((f) => ({
+      id: f.id,
+      label: f.label,
+      x: f.x,
+      z: f.z,
+      radius: f.radius,
+      owner: null,
+      captureProgress: 0,
+      contested: false,
+    }));
 
     this.loopHandle = setInterval(() => this.tick(), 1000 / TICK_RATE);
   }
@@ -120,20 +166,23 @@ export class GameRoom {
   }
 
   public getSummary(): RoomSummary {
-    let blueCount = 0;
-    let orangeCount = 0;
+    let alliesCount = 0;
+    let axisCount = 0;
     for (const tank of this.tanks.values()) {
-      if (tank.team === 'blue') blueCount++;
-      else orangeCount++;
+      if (tank.team === 'allies') alliesCount++;
+      else axisCount++;
     }
     return {
       roomId: this.roomId,
       name: this.name,
       mode: this.mode,
+      gameType: this.gameType,
+      mapId: this.mapId,
       maxPerTeam: this.maxPerTeam,
-      blueCount,
-      orangeCount,
+      alliesCount,
+      axisCount,
       humanCount: this.clients.size,
+      fillBots: this.fillBots,
       status: this.status,
       createdAt: this.createdAt,
     };
@@ -142,27 +191,27 @@ export class GameRoom {
   public addPlayer(player: ConnectedPlayer): Team | null {
     if (this.status === 'finished') return null;
 
-    let blueHumans = 0;
-    let orangeHumans = 0;
+    let alliesHumans = 0;
+    let axisHumans = 0;
     for (const t of this.tanks.values()) {
       if (!t.isBot) {
-        if (t.team === 'blue') blueHumans++;
-        else orangeHumans++;
+        if (t.team === 'allies') alliesHumans++;
+        else axisHumans++;
       }
     }
 
     let team: Team | null = null;
-    if (blueHumans < this.maxPerTeam && blueHumans <= orangeHumans) {
-      team = 'blue';
-    } else if (orangeHumans < this.maxPerTeam) {
-      team = 'orange';
-    } else if (blueHumans < this.maxPerTeam) {
-      team = 'blue';
+    if (alliesHumans < this.maxPerTeam && alliesHumans <= axisHumans) {
+      team = 'allies';
+    } else if (axisHumans < this.maxPerTeam) {
+      team = 'axis';
+    } else if (alliesHumans < this.maxPerTeam) {
+      team = 'allies';
     }
 
     if (!team) return null;
 
-    // Hot-swap a bot on this team if team is already full
+    // Hot-swap a bot if team already full
     const teamTanks = [...this.tanks.values()].filter((t) => t.team === team);
     if (teamTanks.length >= this.maxPerTeam) {
       const botToReplace = teamTanks.find((t) => t.isBot);
@@ -170,34 +219,14 @@ export class GameRoom {
         this.tanks.delete(botToReplace.id);
         this.inputs.delete(botToReplace.id);
         this.botLanes.delete(botToReplace.id);
+        this.rocketSalvos.delete(botToReplace.id);
       }
     }
 
     const slot = [...this.tanks.values()].filter((t) => t.team === team).length;
     const spawn = this.getSpawnPoint(team, slot);
-    const tank: TankState = {
-      id: player.id,
-      name: player.name,
-      team,
-      x: spawn.x,
-      z: spawn.z,
-      bodyYaw: spawn.yaw,
-      turretYaw: spawn.yaw,
-      barrelPitch: 0,
-      hp: TANK_MAX_HP,
-      maxHp: TANK_MAX_HP,
-      reloadRemaining: 0,
-      reloadTotal: RELOAD_SECONDS,
-      repairKitCooldown: 0,
-      modules: createHealthyModules(),
-      alive: true,
-      respawnRemaining: 0,
-      kills: 0,
-      deaths: 0,
-      damageDealt: 0,
-      bounces: 0,
-      isBot: false,
-    };
+    const defaultClass: TankClass = 'medium';
+    const tank = this.createTank(player.id, player.name, team, defaultClass, spawn, false);
 
     this.clients.set(player.id, player);
     this.tanks.set(player.id, tank);
@@ -208,19 +237,27 @@ export class GameRoom {
       this.ensureBotsFilled();
     }
 
-    if (this.status === 'waiting' && this.tanks.size >= 2) {
-      this.status = 'playing';
-      this.matchStartTime = Date.now();
-    }
-
+    this.evaluateMatchStart();
     this.onChange();
     return team;
+  }
+
+  public selectClass(playerId: string, tankClass: TankClass): void {
+    const tank = this.tanks.get(playerId);
+    if (!tank || !TANK_CLASSES[tankClass]) return;
+    tank.pendingClass = tankClass;
+
+    // Apply immediately during waiting or pre-match countdown!
+    if (this.status === 'waiting' || this.status === 'countdown') {
+      this.applyClassToTank(tank, tankClass);
+    }
   }
 
   public removePlayer(playerId: string): void {
     this.clients.delete(playerId);
     this.tanks.delete(playerId);
     this.inputs.delete(playerId);
+    this.rocketSalvos.delete(playerId);
     this.lastHumanTime = Date.now();
 
     if (this.fillBots && this.clients.size > 0 && this.status !== 'finished') {
@@ -241,8 +278,74 @@ export class GameRoom {
     }
   }
 
+  private evaluateMatchStart(): void {
+    if (this.status !== 'waiting') return;
+    let alliesCount = 0;
+    let axisCount = 0;
+    for (const t of this.tanks.values()) {
+      if (t.team === 'allies') alliesCount++;
+      else axisCount++;
+    }
+    // Start countdown once at least 1 tank on each team is present!
+    if (alliesCount >= 1 && axisCount >= 1) {
+      this.status = 'countdown';
+      this.countdownRemaining = COUNTDOWN_SECONDS;
+    }
+  }
+
+  private createTank(
+    id: string,
+    name: string,
+    team: Team,
+    tankClass: TankClass,
+    spawn: { x: number; z: number; yaw: number },
+    isBot: boolean
+  ): TankState {
+    const spec = TANK_CLASSES[tankClass];
+    return {
+      id,
+      name,
+      team,
+      tankClass,
+      pendingClass: tankClass,
+      x: spawn.x,
+      z: spawn.z,
+      bodyYaw: spawn.yaw,
+      turretYaw: spawn.yaw,
+      barrelPitch: 0,
+      hp: spec.maxHp,
+      maxHp: spec.maxHp,
+      reloadRemaining: 0,
+      reloadTotal: spec.reloadSeconds,
+      rocketCooldown: 0,
+      repairKitCooldown: 0,
+      modules: createHealthyModules(),
+      alive: true,
+      respawnRemaining: 0,
+      kills: 0,
+      deaths: 0,
+      damageDealt: 0,
+      bounces: 0,
+      isBot,
+    };
+  }
+
+  private applyClassToTank(tank: TankState, tankClass: TankClass): void {
+    const spec = TANK_CLASSES[tankClass];
+    tank.tankClass = tankClass;
+    tank.pendingClass = tankClass;
+    tank.maxHp = spec.maxHp;
+    tank.hp = spec.maxHp;
+    tank.reloadTotal = spec.reloadSeconds;
+    tank.reloadRemaining = 0;
+    tank.rocketCooldown = 0;
+    tank.turretYaw = tank.bodyYaw;
+    tank.barrelPitch = 0;
+    tank.modules = createHealthyModules();
+  }
+
   private ensureBotsFilled(): void {
-    for (const team of ['blue', 'orange'] as const) {
+    for (const team of ['allies', 'axis'] as const) {
       let count = [...this.tanks.values()].filter((t) => t.team === team).length;
       while (count < this.maxPerTeam) {
         this.spawnBot(team, count);
@@ -253,53 +356,34 @@ export class GameRoom {
 
   private spawnBot(team: Team, slotIndex: number): void {
     const botId = `bot-${crypto.randomBytes(3).toString('hex')}`;
-    const name = BOT_NAMES[this.botCounter++ % BOT_NAMES.length];
+    const pool = team === 'allies' ? ALLIES_BOT_NAMES : AXIS_BOT_NAMES;
+    const name = pool[this.botCounter % pool.length];
+    const tankClass = CLASS_ROTATION[this.botCounter % CLASS_ROTATION.length];
+    this.botCounter++;
     const spawn = this.getSpawnPoint(team, slotIndex);
-    const bot: TankState = {
-      id: botId,
-      name,
-      team,
-      x: spawn.x,
-      z: spawn.z,
-      bodyYaw: spawn.yaw,
-      turretYaw: spawn.yaw,
-      barrelPitch: 0,
-      hp: TANK_MAX_HP,
-      maxHp: TANK_MAX_HP,
-      reloadRemaining: 0.8 + Math.random() * 0.8,
-      reloadTotal: RELOAD_SECONDS,
-      repairKitCooldown: 0,
-      modules: createHealthyModules(),
-      alive: true,
-      respawnRemaining: 0,
-      kills: 0,
-      deaths: 0,
-      damageDealt: 0,
-      bounces: 0,
-      isBot: true,
-    };
+    const bot = this.createTank(botId, name, team, tankClass, spawn, true);
+    bot.reloadRemaining = 0.6 + Math.random() * 0.8;
     this.tanks.set(botId, bot);
-    // Assign flank lane (-1 west, 0 center, +1 east)
     const lanes = [-1, 1, 0];
     this.botLanes.set(botId, lanes[slotIndex % lanes.length]);
   }
 
   private getSpawnPoint(team: Team, slotIndex: number): { x: number; z: number; yaw: number } {
-    const offsets = [-20, 20, -36, 36, -10, 10, 0];
+    const offsets = [-18, 18, -36, 36, -9, 9, 0];
     const x = offsets[slotIndex % offsets.length];
-    if (team === 'blue') {
-      return { x, z: 54, yaw: Math.PI };
+    if (team === 'allies') {
+      return { x, z: this.map.alliesSpawnZ, yaw: Math.PI };
     }
-    return { x, z: -54, yaw: 0 };
+    return { x, z: this.map.axisSpawnZ, yaw: 0 };
   }
 
-  private hasLineOfSight(x1: number, z1: number, x2: number, z2: number): boolean {
+  private hasLineOfSight(x1: number, z1: number, x2: number, z2: number, height: number): boolean {
     const steps = 12;
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const px = x1 + (x2 - x1) * t;
       const pz = z1 + (z2 - z1) * t;
-      if (pointInsideObstacle(px, TANK_MUZZLE_HEIGHT, pz)) {
+      if (pointInsideObstacle(px, height, pz, this.map.obstacles)) {
         return false;
       }
     }
@@ -307,13 +391,14 @@ export class GameRoom {
   }
 
   private computeBotInput(bot: TankState): PlayerInput {
+    const spec = TANK_CLASSES[bot.tankClass];
     let target: TankState | null = null;
     let bestScore = Infinity;
 
     for (const other of this.tanks.values()) {
       if (!other.alive || other.team === bot.team) continue;
       const dist = Math.hypot(other.x - bot.x, other.z - bot.z);
-      const losBonus = this.hasLineOfSight(bot.x, bot.z, other.x, other.z) ? 0 : 40;
+      const losBonus = this.hasLineOfSight(bot.x, bot.z, other.x, other.z, spec.muzzleHeight) ? 0 : 45;
       const score = dist + losBonus;
       if (score < bestScore) {
         bestScore = score;
@@ -322,22 +407,34 @@ export class GameRoom {
     }
 
     const lane = this.botLanes.get(bot.id) ?? 0;
-    const wave = Math.sin(this.tickCount * 0.018 + lane * 2.1);
-    let goalX = lane === 0 ? wave * 24 : lane * (24 + wave * 14);
-    let goalZ = bot.team === 'orange' ? -24 + Math.cos(this.tickCount * 0.015) * 16 : 24 - Math.cos(this.tickCount * 0.015) * 16;
+    let goalX = lane * 26 + Math.sin(this.tickCount * 0.016 + lane * 2) * 14;
+    let goalZ =
+      bot.team === 'axis'
+        ? -20 + Math.cos(this.tickCount * 0.014) * 18
+        : 20 - Math.cos(this.tickCount * 0.014) * 18;
 
-    if (target) {
+    // In Capture mode, bots prioritize unowned/enemy flags!
+    if (this.gameType === 'capture' && this.flags.length > 0) {
+      const unowned = this.flags.filter((f) => f.owner !== bot.team);
+      const desiredFlag =
+        unowned.length > 0
+          ? unowned[Math.abs(lane + this.tickCount % 1) % unowned.length]
+          : this.flags[Math.abs(lane) % this.flags.length];
+      if (desiredFlag) {
+        goalX = desiredFlag.x + Math.sin(this.tickCount * 0.03 + lane) * 4;
+        goalZ = desiredFlag.z + Math.cos(this.tickCount * 0.03 + lane) * 4;
+      }
+    } else if (target) {
       const distToTarget = Math.hypot(target.x - bot.x, target.z - bot.z);
-      if (distToTarget > 48) {
+      if (distToTarget > 50) {
         goalX = target.x * 0.5 + goalX * 0.5;
         goalZ = target.z * 0.5 + goalZ * 0.5;
       }
     }
 
-    // Obstacle avoidance probe 6m ahead
     const probeX = bot.x + Math.sin(bot.bodyYaw) * 6.5;
     const probeZ = bot.z + Math.cos(bot.bodyYaw) * 6.5;
-    const blockedAhead = pointInsideObstacle(probeX, 1.0, probeZ);
+    const blockedAhead = pointInsideObstacle(probeX, 1.0, probeZ, this.map.obstacles);
 
     const desiredYaw = Math.atan2(goalX - bot.x, goalZ - bot.z);
     const yawDiff = normalizeAngle(desiredYaw - bot.bodyYaw);
@@ -346,8 +443,9 @@ export class GameRoom {
     let turn = blockedAhead ? 0.95 : Math.abs(yawDiff) > 0.14 ? Math.sign(yawDiff) * 0.85 : 0;
 
     let turretYaw = bot.turretYaw;
-    let barrelPitch = 0.03;
+    let barrelPitch = 0.02;
     let fire = false;
+    let fireRockets = false;
 
     if (target) {
       const dx = target.x - bot.x;
@@ -355,20 +453,34 @@ export class GameRoom {
       const dist = Math.hypot(dx, dz);
       turretYaw = Math.atan2(dx, dz);
       barrelPitch = clamp(
-        Math.asin(clamp((dist * SHELL_GRAVITY) / (SHELL_SPEED * SHELL_SPEED * 2), 0, 0.35)),
+        Math.asin(clamp((dist * spec.shellGravity) / (spec.shellSpeed * spec.shellSpeed * 2), 0, 0.35)),
         -0.08,
         0.32
       );
-      const aimError = Math.abs(normalizeAngle(turretYaw - bot.turretYaw));
-      const hasLos = this.hasLineOfSight(bot.x, bot.z, target.x, target.z);
-      if (hasLos && dist < 44) {
-        // Angle hull slightly (~30 deg) while engaging to encourage ricochets!
-        const angleHullTarget = normalizeAngle(turretYaw + 0.55);
-        const hullErr = normalizeAngle(angleHullTarget - bot.bodyYaw);
-        throttle = 0.15;
-        turn = Math.abs(hullErr) > 0.12 ? Math.sign(hullErr) * 0.65 : 0;
+      const hasLos = this.hasLineOfSight(bot.x, bot.z, target.x, target.z, spec.muzzleHeight);
+      if (hasLos && dist < 56) {
+        if (!spec.hasTurret) {
+          // Turretless TD must point whole hull at target!
+          const hullErr = normalizeAngle(turretYaw - bot.bodyYaw);
+          throttle = dist > 42 ? 0.3 : 0;
+          turn = Math.abs(hullErr) > 0.08 ? Math.sign(hullErr) * 0.9 : 0;
+        } else if (bot.tankClass === 'heavy') {
+          // Heavy angles hull ~28 deg for sidescraping!
+          const angleTarget = normalizeAngle(turretYaw + 0.5);
+          const hullErr = normalizeAngle(angleTarget - bot.bodyYaw);
+          throttle = 0.15;
+          turn = Math.abs(hullErr) > 0.12 ? Math.sign(hullErr) * 0.65 : 0;
+        }
       }
-      fire = hasLos && aimError < 0.14 && bot.reloadRemaining <= 0 && dist < 82;
+      const aimError = Math.abs(normalizeAngle(turretYaw - bot.turretYaw));
+      fire = hasLos && aimError < 0.14 && bot.reloadRemaining <= 0 && dist < 95;
+      fireRockets =
+        spec.hasRockets &&
+        hasLos &&
+        aimError < 0.22 &&
+        bot.rocketCooldown <= 0 &&
+        dist > 18 &&
+        dist < 62;
     }
 
     const needRepair =
@@ -383,6 +495,7 @@ export class GameRoom {
       turretYaw,
       barrelPitch,
       fire,
+      fireRockets,
       repair: needRepair && bot.repairKitCooldown <= 0,
     };
   }
@@ -425,237 +538,347 @@ export class GameRoom {
     if (tank.repairKitCooldown > 0) {
       tank.repairKitCooldown = Math.max(0, tank.repairKitCooldown - TICK_DT);
     }
+    if (tank.rocketCooldown > 0) {
+      tank.rocketCooldown = Math.max(0, tank.rocketCooldown - TICK_DT);
+    }
   }
 
   private useRepairKit(tank: TankState): void {
     if (tank.repairKitCooldown > 0) return;
     const m = tank.modules;
-    const anyDamaged =
-      m.tracks !== 'ok' || m.engine !== 'ok' || m.gun !== 'ok' || m.turret !== 'ok';
-    if (!anyDamaged) return;
-
+    if (m.tracks === 'ok' && m.engine === 'ok' && m.gun === 'ok' && m.turret === 'ok') return;
     tank.modules = createHealthyModules();
     tank.repairKitCooldown = REPAIR_KIT_COOLDOWN_SECONDS;
+  }
+
+  private spawnRocketFromTank(tank: TankState): void {
+    const spec = TANK_CLASSES[tank.tankClass];
+    const yaw = tank.turretYaw + (Math.random() - 0.5) * ROCKET_SPREAD_RAD * 2;
+    const pitch = clamp(
+      tank.barrelPitch + 0.04 + (Math.random() - 0.5) * ROCKET_SPREAD_RAD,
+      -0.08,
+      0.42
+    );
+    const cosP = Math.cos(pitch);
+    const sideOffset = (Math.random() > 0.5 ? 1 : -1) * 1.1;
+    const rightX = Math.cos(tank.turretYaw);
+    const rightZ = -Math.sin(tank.turretYaw);
+
+    this.projectiles.push({
+      id: `r-${this.tickCount}-${crypto.randomBytes(2).toString('hex')}`,
+      kind: 'rocket',
+      ownerId: tank.id,
+      team: tank.team,
+      x: tank.x + rightX * sideOffset + Math.sin(tank.turretYaw) * 1.4,
+      y: spec.muzzleHeight + 0.45,
+      z: tank.z + rightZ * sideOffset + Math.cos(tank.turretYaw) * 1.4,
+      vx: Math.sin(yaw) * cosP * ROCKET_SPEED,
+      vy: Math.sin(pitch) * ROCKET_SPEED,
+      vz: Math.cos(yaw) * cosP * ROCKET_SPEED,
+      gravity: ROCKET_GRAVITY,
+      damage: ROCKET_DAMAGE,
+      penetrationMm: ROCKET_PENETRATION_MM,
+      ttl: SHELL_MAX_TTL,
+      bounced: false,
+      distanceTraveled: 0,
+    });
+  }
+
+  private stepCaptureFlags(tankList: readonly TankState[]): void {
+    if (this.gameType !== 'capture' || this.status !== 'playing') return;
+
+    for (const flag of this.flags) {
+      let alliesIn = 0;
+      let axisIn = 0;
+      for (const t of tankList) {
+        if (!t.alive) continue;
+        const d = Math.hypot(t.x - flag.x, t.z - flag.z);
+        if (d <= flag.radius) {
+          if (t.team === 'allies') alliesIn++;
+          else axisIn++;
+        }
+      }
+
+      flag.contested = alliesIn > 0 && axisIn > 0;
+      if (!flag.contested) {
+        if (alliesIn > 0) {
+          flag.captureProgress = clamp(
+            flag.captureProgress + FLAG_CAPTURE_SPEED * Math.min(2, alliesIn) * TICK_DT,
+            -1,
+            1
+          );
+          if (flag.captureProgress >= 1) flag.owner = 'allies';
+          else if (flag.captureProgress > 0 && flag.owner === 'axis') flag.owner = null;
+        } else if (axisIn > 0) {
+          flag.captureProgress = clamp(
+            flag.captureProgress - FLAG_CAPTURE_SPEED * Math.min(2, axisIn) * TICK_DT,
+            -1,
+            1
+          );
+          if (flag.captureProgress <= -1) flag.owner = 'axis';
+          else if (flag.captureProgress < 0 && flag.owner === 'allies') flag.owner = null;
+        }
+      }
+
+      if (flag.owner === 'allies') {
+        this.alliesScore += FLAG_POINTS_PER_SECOND * TICK_DT;
+      } else if (flag.owner === 'axis') {
+        this.axisScore += FLAG_POINTS_PER_SECOND * TICK_DT;
+      }
+    }
   }
 
   private tick(): void {
     this.tickCount++;
     const events: HitEvent[] = [];
+    const tankList = [...this.tanks.values()];
 
-    if (this.status === 'playing') {
+    // Handle pre-match countdown phase (frozen tanks while selecting class!)
+    if (this.status === 'countdown') {
+      this.countdownRemaining = Math.max(0, this.countdownRemaining - TICK_DT);
+      if (this.countdownRemaining <= 0) {
+        this.status = 'playing';
+        this.matchStartTime = Date.now();
+        this.onChange();
+      }
+    } else if (this.status === 'playing') {
       this.timeRemaining = Math.max(0, this.timeRemaining - TICK_DT);
     }
 
-    const tankList = [...this.tanks.values()];
-
-    for (const tank of tankList) {
-      if (!tank.alive) {
-        tank.respawnRemaining = Math.max(0, tank.respawnRemaining - TICK_DT);
-        if (tank.respawnRemaining <= 0 && this.status !== 'finished') {
-          const sp = this.getSpawnPoint(tank.team, Math.floor(Math.random() * 5));
-          tank.x = sp.x;
-          tank.z = sp.z;
-          tank.bodyYaw = sp.yaw;
-          tank.turretYaw = sp.yaw;
-          tank.barrelPitch = 0;
-          tank.hp = tank.maxHp;
-          tank.reloadRemaining = 0.6;
-          tank.reloadTotal = RELOAD_SECONDS;
-          tank.modules = createHealthyModules();
-          tank.alive = true;
-        }
-        continue;
-      }
-
-      this.stepModuleTimers(tank);
-
-      if (tank.reloadRemaining > 0) {
-        tank.reloadRemaining = Math.max(0, tank.reloadRemaining - TICK_DT);
-      }
-
-      const input = tank.isBot
-        ? this.computeBotInput(tank)
-        : (this.inputs.get(tank.id) ?? DEFAULT_INPUT);
-
-      if (input.repair) {
-        this.useRepairKit(tank);
-      }
-
-      stepTankMotion(tank, input, TICK_DT);
-
-      if (input.fire && tank.reloadRemaining <= 0 && this.status !== 'finished') {
-        const gunReloadMult =
-          tank.modules.gun === 'broken' ? 1.85 : tank.modules.gun === 'damaged' ? 1.45 : 1;
-        const reloadTime = RELOAD_SECONDS * gunReloadMult;
-        tank.reloadTotal = reloadTime;
-        tank.reloadRemaining = reloadTime;
-
-        // Damaged gun introduces slight inaccuracy spread
-        const spread =
-          tank.modules.gun === 'broken' ? 0.065 : tank.modules.gun === 'damaged' ? 0.03 : 0.004;
-        const yawJitter = (Math.random() - 0.5) * spread;
-        const pitchJitter = (Math.random() - 0.5) * spread * 0.6;
-        const fireYaw = tank.turretYaw + yawJitter;
-        const firePitch = tank.barrelPitch + pitchJitter;
-
-        const cosPitch = Math.cos(firePitch);
-        const dirX = Math.sin(fireYaw) * cosPitch;
-        const dirY = Math.sin(firePitch);
-        const dirZ = Math.cos(fireYaw) * cosPitch;
-
-        this.projectiles.push({
-          id: `p-${this.tickCount}-${crypto.randomBytes(2).toString('hex')}`,
-          ownerId: tank.id,
-          team: tank.team,
-          x: tank.x + Math.sin(fireYaw) * TANK_MUZZLE_OFFSET,
-          y: TANK_MUZZLE_HEIGHT + Math.sin(firePitch) * 1.4,
-          z: tank.z + Math.cos(fireYaw) * TANK_MUZZLE_OFFSET,
-          vx: dirX * SHELL_SPEED,
-          vy: dirY * SHELL_SPEED,
-          vz: dirZ * SHELL_SPEED,
-          ttl: SHELL_MAX_TTL,
-          bounced: false,
-          distanceTraveled: 0,
-        });
-      }
-    }
-
-    // Step projectiles with armor, ricochet, track absorption & module damage
-    const survivingProjectiles: ProjectileState[] = [];
-    for (const proj of this.projectiles) {
-      const res = stepProjectile(proj, tankList, TICK_DT);
-      if (res.hit === 'none') {
-        if (proj.ttl > 0) survivingProjectiles.push(proj);
-        continue;
-      }
-
-      if (res.hit === 'tank' && res.target) {
-        const target = res.target;
-        const armor = resolveArmorImpact(proj, target);
-
-        if (armor.outcome === 'ricochet') {
-          target.bounces += 1;
-          proj.bounced = true;
-          proj.vx = armor.ricochetVx ?? -proj.vx * 0.5;
-          proj.vy = armor.ricochetVy ?? 8;
-          proj.vz = armor.ricochetVz ?? -proj.vz * 0.5;
-          // Nudge deflected shell outside target hitbox so it flies away visibly
-          proj.x += proj.vx * 0.06;
-          proj.y += Math.max(0.4, proj.vy * 0.06);
-          proj.z += proj.vz * 0.06;
-          proj.ttl = Math.min(proj.ttl, 1.4);
-          survivingProjectiles.push(proj);
-
-          events.push({
-            projectileId: proj.id,
-            x: proj.x,
-            y: proj.y,
-            z: proj.z,
-            kind: 'tank',
-            outcome: 'ricochet',
-            zone: armor.zone,
-            targetId: target.id,
-            attackerId: proj.ownerId,
-            damage: 0,
-            destroyed: false,
-          });
-          continue;
-        }
-
-        if (armor.outcome === 'non_pen') {
-          target.bounces += 1;
-          events.push({
-            projectileId: proj.id,
-            x: proj.x,
-            y: proj.y,
-            z: proj.z,
-            kind: 'tank',
-            outcome: 'non_pen',
-            zone: armor.zone,
-            targetId: target.id,
-            attackerId: proj.ownerId,
-            damage: 0,
-            destroyed: false,
-          });
-          continue;
-        }
-
-        if (armor.outcome === 'absorbed') {
-          if (armor.damagedModule) {
-            this.applyModuleDamage(target, armor.damagedModule, true);
+    // Only simulate movement, combat and flags during active playing phase
+    if (this.status === 'playing') {
+      for (const tank of tankList) {
+        if (!tank.alive) {
+          tank.respawnRemaining = Math.max(0, tank.respawnRemaining - TICK_DT);
+          if (tank.respawnRemaining <= 0) {
+            const sp = this.getSpawnPoint(tank.team, Math.floor(Math.random() * 5));
+            tank.x = sp.x;
+            tank.z = sp.z;
+            tank.bodyYaw = sp.yaw;
+            this.applyClassToTank(tank, tank.pendingClass);
+            tank.reloadRemaining = 0.5;
+            tank.alive = true;
           }
+          continue;
+        }
+
+        const spec = TANK_CLASSES[tank.tankClass];
+        this.stepModuleTimers(tank);
+
+        if (tank.reloadRemaining > 0) {
+          tank.reloadRemaining = Math.max(0, tank.reloadRemaining - TICK_DT);
+        }
+
+        const input = tank.isBot
+          ? this.computeBotInput(tank)
+          : (this.inputs.get(tank.id) ?? DEFAULT_INPUT);
+
+        if (input.repair) {
+          this.useRepairKit(tank);
+        }
+
+        stepTankMotion(tank, input, TICK_DT, this.map);
+
+        // Main cannon fire
+        if (input.fire && tank.reloadRemaining <= 0) {
+          const gunReloadMult =
+            tank.modules.gun === 'broken' ? 1.85 : tank.modules.gun === 'damaged' ? 1.45 : 1;
+          const reloadTime = spec.reloadSeconds * gunReloadMult;
+          tank.reloadTotal = reloadTime;
+          tank.reloadRemaining = reloadTime;
+
+          const spread =
+            tank.modules.gun === 'broken' ? 0.06 : tank.modules.gun === 'damaged' ? 0.028 : 0.003;
+          const fireYaw = tank.turretYaw + (Math.random() - 0.5) * spread;
+          const firePitch = tank.barrelPitch + (Math.random() - 0.5) * spread * 0.5;
+          const cosP = Math.cos(firePitch);
+
+          this.projectiles.push({
+            id: `s-${this.tickCount}-${crypto.randomBytes(2).toString('hex')}`,
+            kind: 'shell',
+            ownerId: tank.id,
+            team: tank.team,
+            x: tank.x + Math.sin(fireYaw) * spec.muzzleOffset,
+            y: spec.muzzleHeight + Math.sin(firePitch) * 1.4,
+            z: tank.z + Math.cos(fireYaw) * spec.muzzleOffset,
+            vx: Math.sin(fireYaw) * cosP * spec.shellSpeed,
+            vy: Math.sin(firePitch) * spec.shellSpeed,
+            vz: Math.cos(fireYaw) * cosP * spec.shellSpeed,
+            gravity: spec.shellGravity,
+            damage: spec.shellDamage,
+            penetrationMm: spec.penetrationMm,
+            ttl: SHELL_MAX_TTL,
+            bounced: false,
+            distanceTraveled: 0,
+          });
+        }
+
+        // Medium Tank Rocket Barrage ability!
+        if (spec.hasRockets && input.fireRockets && tank.rocketCooldown <= 0) {
+          tank.rocketCooldown = ROCKET_COOLDOWN_SECONDS;
+          this.rocketSalvos.set(tank.id, { remaining: ROCKET_SALVO_COUNT, timer: 0 });
+        }
+
+        const salvo = this.rocketSalvos.get(tank.id);
+        if (salvo) {
+          salvo.timer -= TICK_DT;
+          if (salvo.timer <= 0) {
+            this.spawnRocketFromTank(tank);
+            salvo.remaining -= 1;
+            salvo.timer = ROCKET_SALVO_INTERVAL;
+            if (salvo.remaining <= 0) {
+              this.rocketSalvos.delete(tank.id);
+            }
+          }
+        }
+      }
+
+      // Step projectiles
+      const surviving: ProjectileState[] = [];
+      for (const proj of this.projectiles) {
+        const res = stepProjectile(proj, tankList, TICK_DT, this.map);
+        if (res.hit === 'none') {
+          if (proj.ttl > 0) surviving.push(proj);
+          continue;
+        }
+
+        if (res.hit === 'tank' && res.target) {
+          const target = res.target;
+          const armor = resolveArmorImpact(proj, target);
+
+          if (armor.outcome === 'ricochet') {
+            target.bounces += 1;
+            proj.bounced = true;
+            proj.vx = armor.ricochetVx ?? -proj.vx * 0.5;
+            proj.vy = armor.ricochetVy ?? 8;
+            proj.vz = armor.ricochetVz ?? -proj.vz * 0.5;
+            proj.x += proj.vx * 0.06;
+            proj.y += Math.max(0.4, proj.vy * 0.06);
+            proj.z += proj.vz * 0.06;
+            proj.ttl = Math.min(proj.ttl, 1.3);
+            surviving.push(proj);
+
+            events.push({
+              projectileId: proj.id,
+              projectileKind: proj.kind,
+              x: proj.x,
+              y: proj.y,
+              z: proj.z,
+              kind: 'tank',
+              outcome: 'ricochet',
+              zone: armor.zone,
+              targetId: target.id,
+              attackerId: proj.ownerId,
+              damage: 0,
+              destroyed: false,
+            });
+            continue;
+          }
+
+          if (armor.outcome === 'non_pen') {
+            target.bounces += 1;
+            events.push({
+              projectileId: proj.id,
+              projectileKind: proj.kind,
+              x: proj.x,
+              y: proj.y,
+              z: proj.z,
+              kind: 'tank',
+              outcome: 'non_pen',
+              zone: armor.zone,
+              targetId: target.id,
+              attackerId: proj.ownerId,
+              damage: 0,
+              destroyed: false,
+            });
+            continue;
+          }
+
+          if (armor.outcome === 'absorbed') {
+            if (armor.damagedModule) {
+              this.applyModuleDamage(target, armor.damagedModule, true);
+            }
+            events.push({
+              projectileId: proj.id,
+              projectileKind: proj.kind,
+              x: proj.x,
+              y: proj.y,
+              z: proj.z,
+              kind: 'tank',
+              outcome: 'absorbed',
+              zone: armor.zone,
+              damagedModule: armor.damagedModule,
+              targetId: target.id,
+              attackerId: proj.ownerId,
+              damage: 0,
+              destroyed: false,
+            });
+            continue;
+          }
+
+          // Penetration or Critical
+          target.hp = Math.max(0, target.hp - armor.damage);
+          if (armor.damagedModule) {
+            this.applyModuleDamage(target, armor.damagedModule, armor.outcome === 'critical');
+          }
+          const attacker = this.tanks.get(proj.ownerId);
+          if (attacker) attacker.damageDealt += armor.damage;
+
+          const destroyed = target.hp <= 0;
+          if (destroyed) {
+            target.alive = false;
+            target.deaths += 1;
+            target.respawnRemaining = RESPAWN_SECONDS;
+            this.rocketSalvos.delete(target.id);
+            if (attacker) attacker.kills += 1;
+
+            const pts = this.gameType === 'capture' ? CAPTURE_KILL_BONUS : 1;
+            if (proj.team === 'allies') this.alliesScore += pts;
+            else this.axisScore += pts;
+          }
+
           events.push({
             projectileId: proj.id,
+            projectileKind: proj.kind,
             x: proj.x,
             y: proj.y,
             z: proj.z,
             kind: 'tank',
-            outcome: 'absorbed',
+            outcome: armor.outcome,
             zone: armor.zone,
             damagedModule: armor.damagedModule,
             targetId: target.id,
             attackerId: proj.ownerId,
-            damage: 0,
-            destroyed: false,
+            damage: armor.damage,
+            destroyed,
           });
-          continue;
+        } else {
+          events.push({
+            projectileId: proj.id,
+            projectileKind: proj.kind,
+            x: proj.x,
+            y: proj.y,
+            z: proj.z,
+            kind: res.hit === 'obstacle' ? 'obstacle' : 'ground',
+          });
         }
-
-        // Penetration or Critical hit
-        target.hp = Math.max(0, target.hp - armor.damage);
-        if (armor.damagedModule) {
-          this.applyModuleDamage(target, armor.damagedModule, armor.outcome === 'critical');
-        }
-        const attacker = this.tanks.get(proj.ownerId);
-        if (attacker) {
-          attacker.damageDealt += armor.damage;
-        }
-
-        const destroyed = target.hp <= 0;
-        if (destroyed) {
-          target.alive = false;
-          target.deaths += 1;
-          target.respawnRemaining = RESPAWN_SECONDS;
-          if (attacker) attacker.kills += 1;
-          if (proj.team === 'blue') this.blueScore += 1;
-          else this.orangeScore += 1;
-        }
-
-        events.push({
-          projectileId: proj.id,
-          x: proj.x,
-          y: proj.y,
-          z: proj.z,
-          kind: 'tank',
-          outcome: armor.outcome,
-          zone: armor.zone,
-          damagedModule: armor.damagedModule,
-          targetId: target.id,
-          attackerId: proj.ownerId,
-          damage: armor.damage,
-          destroyed,
-        });
-      } else {
-        events.push({
-          projectileId: proj.id,
-          x: proj.x,
-          y: proj.y,
-          z: proj.z,
-          kind: res.hit === 'obstacle' ? 'obstacle' : 'ground',
-        });
       }
+      this.projectiles = surviving;
+
+      this.stepCaptureFlags(tankList);
     }
-    this.projectiles = survivingProjectiles;
 
     const stateMsg: ServerMessage = {
       type: 'state',
       tick: this.tickCount,
       serverTime: Date.now(),
       status: this.status,
+      countdownRemaining: Math.ceil(this.countdownRemaining),
       timeRemaining: Math.ceil(this.timeRemaining),
-      killsToWin: this.killsToWin,
-      blueScore: this.blueScore,
-      orangeScore: this.orangeScore,
+      scoreToWin: this.scoreToWin,
+      alliesScore: Math.floor(this.alliesScore),
+      axisScore: Math.floor(this.axisScore),
+      flags: this.flags,
       tanks: tankList,
       projectiles: this.projectiles,
       events,
@@ -664,8 +887,8 @@ export class GameRoom {
 
     if (
       this.status === 'playing' &&
-      (this.blueScore >= this.killsToWin ||
-        this.orangeScore >= this.killsToWin ||
+      (this.alliesScore >= this.scoreToWin ||
+        this.axisScore >= this.scoreToWin ||
         this.timeRemaining <= 0)
     ) {
       this.finishMatch();
@@ -674,12 +897,10 @@ export class GameRoom {
 
   private finishMatch(): void {
     this.status = 'finished';
+    const finalAllies = Math.floor(this.alliesScore);
+    const finalAxis = Math.floor(this.axisScore);
     const winner: Team | 'draw' =
-      this.blueScore > this.orangeScore
-        ? 'blue'
-        : this.orangeScore > this.blueScore
-          ? 'orange'
-          : 'draw';
+      finalAllies > finalAxis ? 'allies' : finalAxis > finalAllies ? 'axis' : 'draw';
 
     const durationSeconds = this.matchStartTime
       ? Math.max(1, Math.round((Date.now() - this.matchStartTime) / 1000))
@@ -688,14 +909,17 @@ export class GameRoom {
     const summary: MatchSummary = {
       roomId: this.roomId,
       mode: this.mode,
+      gameType: this.gameType,
+      mapId: this.mapId,
       winner,
-      blueScore: this.blueScore,
-      orangeScore: this.orangeScore,
+      alliesScore: finalAllies,
+      axisScore: finalAxis,
       durationSeconds,
       players: [...this.tanks.values()].map((t) => ({
         id: t.id,
         name: t.name,
         team: t.team,
+        tankClass: t.tankClass,
         kills: t.kills,
         deaths: t.deaths,
         damageDealt: t.damageDealt,
