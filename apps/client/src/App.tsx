@@ -63,8 +63,11 @@ interface AnalyticsData {
 
 interface CombatFeedItem {
   id: number;
+  baseText: string;
   text: string;
+  count: number;
   color: string;
+  ts: number;
 }
 
 const MODULE_LABELS: Record<ModuleName, string> = {
@@ -193,11 +196,14 @@ export function App(): React.ReactElement {
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [wsError, setWsError] = useState('');
-  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() =>
+  const detectTouch = (): boolean =>
     typeof window !== 'undefined'
-      ? window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window
-      : false
-  );
+      ? window.matchMedia('(pointer: coarse)').matches ||
+        'ontouchstart' in window ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+      : false;
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(detectTouch);
+  const [touchControlsOverride, setTouchControlsOverride] = useState<boolean | null>(null);
   const [isCompact, setIsCompact] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 920 || window.innerHeight < 540 : false
   );
@@ -205,9 +211,7 @@ export function App(): React.ReactElement {
   useEffect(() => {
     const onResize = (): void => {
       setIsCompact(window.innerWidth < 920 || window.innerHeight < 540);
-      setIsTouchDevice(
-        window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window
-      );
+      setIsTouchDevice(detectTouch());
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -326,11 +330,25 @@ export function App(): React.ReactElement {
   }, [activeRoom, hud.status, hud.alive, matchSummary, adminOpen]);
 
   const pushCombatFeed = (text: string, color: string): void => {
+    const now = performance.now();
     const id = ++feedSeqRef.current;
-    setCombatFeed((prev) => [...prev.slice(-3), { id, text, color }]);
+    const ttlMs = isCompact || isTouchDevice ? 1850 : 2400;
+    const maxItems = isCompact || isTouchDevice ? 2 : 3;
+    setCombatFeed((prev) => {
+      // Coalesce identical rapid notifications (e.g. autocannon hits/bounces) so they NEVER flicker or flood!
+      const last = prev[prev.length - 1];
+      if (last && last.baseText === text && now - last.ts < 1500) {
+        const nextCount = last.count + 1;
+        return [
+          ...prev.slice(0, -1),
+          { ...last, id, count: nextCount, text: `${text} ×${nextCount}`, ts: now },
+        ];
+      }
+      return [...prev.slice(-(maxItems - 1)), { id, baseText: text, text, count: 1, color, ts: now }];
+    });
     window.setTimeout(() => {
       setCombatFeed((prev) => prev.filter((item) => item.id !== id));
-    }, 3400);
+    }, ttlMs);
   };
 
   useEffect(() => {
@@ -654,7 +672,7 @@ export function App(): React.ReactElement {
   );
 
   if (!config) {
-    return <div style={styles.center}>Inicializando IronGrid...</div>;
+    return <div style={styles.center}>Inicializando IronBlitz...</div>;
   }
 
   const isCognito = Boolean(config.userPoolId && config.userPoolClientId);
@@ -667,11 +685,11 @@ export function App(): React.ReactElement {
       <div style={styles.page}>
         <div style={styles.authCard}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={styles.brandBadge}>WUNDERWAFFE · BLITZ 3D</span>
+            <span style={styles.brandBadge}>WUNDERWAFFE · 3D TANK BATTLE</span>
             <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>AWS US-EAST-2</span>
           </div>
           <h1 style={{ margin: '10px 0 4px', fontSize: 34, letterSpacing: 1.5, fontWeight: 900 }}>
-            IRON<span style={{ color: '#f59e0b' }}>GRID</span>
+            IRON<span style={{ color: '#f59e0b' }}>BLITZ</span>
           </h1>
           <p style={{ margin: '0 0 18px', color: '#94a3b8', fontSize: 13 }}>
             Combate táctico de tanques 3D online ·{' '}
@@ -821,6 +839,7 @@ export function App(): React.ReactElement {
     }
 
     const mobileHud = isTouchDevice || isCompact;
+    const showMobileControls = touchControlsOverride ?? (isTouchDevice || isCompact);
     const effectiveAdmin =
       isAdmin ||
       session.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
@@ -835,8 +854,18 @@ export function App(): React.ReactElement {
     };
 
     return (
-      <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', userSelect: 'none' }}>
-        <div ref={canvasHostRef} style={{ width: '100%', height: '100%', cursor: 'crosshair' }} />
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          width: '100%',
+          height: '100dvh',
+          overflow: 'hidden',
+          userSelect: 'none',
+          touchAction: 'none',
+        }}
+      >
+        <div ref={canvasHostRef} style={{ width: '100%', height: '100%', cursor: 'crosshair', touchAction: 'none' }} />
 
         {/* WoTB Sniper Gunner Optic Overlay */}
         {reticle.sniperMode && isPlaying && hud.alive && (
@@ -1022,9 +1051,22 @@ export function App(): React.ReactElement {
             {!mobileHud && <span style={{ color: '#7dd3fc', fontWeight: 700 }}>BLQ {hud.damageBlocked}</span>}
             <span style={{ color: '#94a3b8', fontSize: mobileHud ? 10 : 12 }}>{pingMs}ms</span>
             {mobileHud && (
-              <button type="button" onClick={toggleFullscreen} style={styles.smallBtn} title="Pantalla completa">
-                ⛶
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setTouchControlsOverride(!showMobileControls)}
+                  style={{
+                    ...styles.smallBtn,
+                    borderColor: showMobileControls ? '#38bdf8' : '#475569',
+                  }}
+                  title="Activar/ocultar controles táctiles"
+                >
+                  📱
+                </button>
+                <button type="button" onClick={toggleFullscreen} style={styles.smallBtn} title="Pantalla completa">
+                  ⛶
+                </button>
+              </>
             )}
             {effectiveAdmin && (
               <button
@@ -1059,25 +1101,46 @@ export function App(): React.ReactElement {
           </div>
         </div>
 
-        {/* Combat Event Feed */}
-        <div style={styles.combatFeed}>
+        {/* Combat Event Feed (tucked cleanly under top bar, NEVER over crosshair!) */}
+        <div
+          style={{
+            ...styles.combatFeed,
+            top: mobileHud ? 44 : 60,
+            maxWidth: mobileHud ? '52vw' : '70vw',
+          }}
+        >
           {combatFeed.map((item) => (
-            <div key={item.id} style={{ ...styles.feedPill, color: item.color }}>
+            <div
+              key={item.id}
+              style={{
+                ...styles.feedPill,
+                color: item.color,
+                fontSize: mobileHud ? 10 : 12,
+                padding: mobileHud ? '2px 8px' : '3px 11px',
+                opacity: 0.92,
+              }}
+            >
               {item.text}
             </div>
           ))}
         </div>
 
-        {/* Bold WoTB Broken-Module Tactical Alert Stack (Center-Bottom) */}
+        {/* Clean Tactical Broken-Module Alert Stack (anchored at bottom, NEVER flashing over center!) */}
         {isPlaying && hud.alive && brokenAlerts.length > 0 && (
-          <div style={styles.moduleAlertStack}>
-            {brokenAlerts.map((al, i) => (
+          <div
+            style={{
+              ...styles.moduleAlertStack,
+              bottom: mobileHud ? 12 : 112,
+            }}
+          >
+            {brokenAlerts.slice(0, mobileHud ? 1 : 2).map((al, i) => (
               <div
                 key={i}
-                className={al.urgent ? 'irongrid-pulse' : undefined}
                 style={{
                   ...styles.moduleAlertBanner,
-                  background: al.urgent ? 'rgba(185, 28, 28, 0.92)' : 'rgba(180, 83, 9, 0.9)',
+                  fontSize: mobileHud ? 10 : 12,
+                  padding: mobileHud ? '4px 10px' : '6px 14px',
+                  background: al.urgent ? 'rgba(185, 28, 28, 0.88)' : 'rgba(180, 83, 9, 0.86)',
                   borderColor: al.urgent ? '#fca5a5' : '#fde047',
                 }}
               >
@@ -1358,7 +1421,7 @@ export function App(): React.ReactElement {
         </div>
 
         {/* Multi-Touch WoTB Controls on Phones & Tablets */}
-        {isTouchDevice && isPlaying && hud.alive && !matchSummary && !adminOpen && (
+        {showMobileControls && isPlaying && hud.alive && !matchSummary && !adminOpen && (
           <MobileControls
             sniperMode={reticle.sniperMode}
             hasRockets={currentSpec.hasRockets}
@@ -1516,9 +1579,9 @@ export function App(): React.ReactElement {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <h1 style={{ margin: 0, fontSize: 26, fontWeight: 900, letterSpacing: 1.2 }}>
-                IRON<span style={{ color: '#f59e0b' }}>GRID</span>
+                IRON<span style={{ color: '#f59e0b' }}>BLITZ</span>
               </h1>
-              <span style={styles.brandBadge}>WUNDERWAFFE BLITZ 3D</span>
+              <span style={styles.brandBadge}>WUNDERWAFFE 3D</span>
             </div>
             <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
               Comandante: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email})
@@ -2219,6 +2282,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   hudTop: {
     position: 'absolute',
+    zIndex: 45,
     top: 10,
     left: 12,
     right: 12,
@@ -2382,21 +2446,22 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: 'system-ui, sans-serif',
   },
   classOverlay: {
-    position: 'absolute',
-    zIndex: 50,
+    position: 'fixed',
+    zIndex: 65,
     top: '50%',
     left: '50%',
     transform: 'translate(-50%, -50%)',
     background: 'rgba(9, 14, 24, 0.94)',
     border: '1px solid #475569',
     borderRadius: 14,
-    padding: 22,
+    padding: 16,
     textAlign: 'center',
     color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
     width: 'min(94vw, 860px)',
-    maxHeight: '90vh',
+    maxHeight: '86dvh',
     overflowY: 'auto',
+    touchAction: 'pan-y',
     boxShadow: '0 25px 70px rgba(0,0,0,0.75)',
   },
   classGrid: {
@@ -2424,20 +2489,22 @@ const styles: Record<string, React.CSSProperties> = {
     paddingTop: 6,
   },
   overlayCenter: {
-    position: 'absolute',
-    zIndex: 55,
+    position: 'fixed',
+    zIndex: 70,
     top: '50%',
     left: '50%',
     transform: 'translate(-50%, -50%)',
     background: 'rgba(9, 14, 24, 0.95)',
     border: '1px solid #475569',
     borderRadius: 14,
-    padding: 26,
+    padding: 20,
     textAlign: 'center',
     color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
-    minWidth: 420,
-    maxWidth: '92vw',
+    width: 'min(92vw, 480px)',
+    maxHeight: '86dvh',
+    overflowY: 'auto',
+    touchAction: 'pan-y',
     boxShadow: '0 25px 70px rgba(0,0,0,0.75)',
   },
 };

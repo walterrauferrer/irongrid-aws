@@ -13,6 +13,7 @@ import {
   MAPS,
   MATCH_DURATION_SECONDS,
   MODULE_AUTO_REPAIR_SECONDS,
+  MODULE_MAX_HP,
   REPAIR_KIT_COOLDOWN_SECONDS,
   RESPAWN_SECONDS,
   ROCKET_COOLDOWN_SECONDS,
@@ -373,7 +374,7 @@ export class GameRoom {
       reloadTotal: spec.reloadSeconds,
       rocketCooldown: 0,
       repairKitCooldown: 0,
-      modules: createHealthyModules(),
+      modules: createHealthyModules(tankClass),
       alive: true,
       respawnRemaining: 0,
       spawnProtection: SPAWN_PROTECTION_SECONDS,
@@ -420,7 +421,7 @@ export class GameRoom {
     tank.rocketCooldown = 0;
     tank.turretYaw = tank.bodyYaw;
     tank.barrelPitch = 0;
-    tank.modules = createHealthyModules();
+    tank.modules = createHealthyModules(tankClass);
     this.getOrCreateClassStat(tank);
   }
 
@@ -796,42 +797,83 @@ export class GameRoom {
     };
   }
 
-  private applyModuleDamage(tank: TankState, mod: ModuleName, severe: boolean): void {
+  /**
+   * WoT-style Module HP damage:
+   * - Light autocannon (~23 module dmg) needs 2-4 hits to break a module (never 1-shots engine/tracks!)
+   * - TD (~108+ module dmg) breaks any module in 1 direct hit!
+   * - CRITICAL: Once a module is already 'broken', further hits DO NOT reset or extend its repair timer!
+   */
+  private applyModuleDamage(
+    tank: TankState,
+    mod: ModuleName,
+    moduleDmg: number
+  ): 'damaged' | 'broken' | null {
     const m = tank.modules;
-    if (mod === 'tracks') {
-      m.tracks = 'broken';
-      m.tracksTimer = TRACKS_BROKEN_REPAIR_SECONDS;
-      tank.speed = 0;
-    } else if (mod === 'engine') {
-      m.engine = severe || m.engine === 'damaged' ? 'broken' : 'damaged';
-      m.engineTimer = m.engine === 'broken' ? ENGINE_BROKEN_REPAIR_SECONDS : MODULE_AUTO_REPAIR_SECONDS;
-      if (m.engine === 'broken') tank.speed = 0;
-    } else if (mod === 'gun') {
-      m.gun = severe || m.gun === 'damaged' ? 'broken' : 'damaged';
-      m.gunTimer = MODULE_AUTO_REPAIR_SECONDS;
-    } else if (mod === 'turret') {
-      m.turret = severe || m.turret === 'damaged' ? 'broken' : 'damaged';
-      m.turretTimer = MODULE_AUTO_REPAIR_SECONDS;
+    if (m[mod] === 'broken') {
+      // Never re-break or reset repair countdown while module is already broken!
+      return null;
     }
+
+    const maxHp = MODULE_MAX_HP[tank.tankClass][mod];
+    const hpKey = `${mod}Hp` as 'tracksHp' | 'engineHp' | 'gunHp' | 'turretHp';
+    const timerKey = `${mod}Timer` as 'tracksTimer' | 'engineTimer' | 'gunTimer' | 'turretTimer';
+
+    const prevStatus = m[mod];
+    m[hpKey] = Math.max(0, m[hpKey] - moduleDmg);
+
+    if (m[hpKey] <= 0) {
+      m[mod] = 'broken';
+      m[timerKey] =
+        mod === 'tracks'
+          ? TRACKS_BROKEN_REPAIR_SECONDS
+          : mod === 'engine'
+            ? ENGINE_BROKEN_REPAIR_SECONDS
+            : MODULE_AUTO_REPAIR_SECONDS;
+      if (mod === 'tracks' || mod === 'engine') {
+        tank.speed = 0;
+      }
+      return 'broken';
+    }
+
+    if (m[hpKey] <= maxHp * 0.55 && prevStatus === 'ok') {
+      m[mod] = 'damaged';
+      m[timerKey] = MODULE_AUTO_REPAIR_SECONDS;
+      return 'damaged';
+    }
+
+    return null;
   }
 
   private stepModuleTimers(tank: TankState): void {
     const m = tank.modules;
+    const max = MODULE_MAX_HP[tank.tankClass];
     if (m.tracks !== 'ok') {
       m.tracksTimer = Math.max(0, m.tracksTimer - TICK_DT);
-      if (m.tracksTimer <= 0) m.tracks = 'ok';
+      if (m.tracksTimer <= 0) {
+        m.tracks = 'ok';
+        m.tracksHp = Math.round(max.tracks * 0.8);
+      }
     }
     if (m.engine !== 'ok') {
       m.engineTimer = Math.max(0, m.engineTimer - TICK_DT);
-      if (m.engineTimer <= 0) m.engine = 'ok';
+      if (m.engineTimer <= 0) {
+        m.engine = 'ok';
+        m.engineHp = Math.round(max.engine * 0.8);
+      }
     }
     if (m.gun !== 'ok') {
       m.gunTimer = Math.max(0, m.gunTimer - TICK_DT);
-      if (m.gunTimer <= 0) m.gun = 'ok';
+      if (m.gunTimer <= 0) {
+        m.gun = 'ok';
+        m.gunHp = Math.round(max.gun * 0.8);
+      }
     }
     if (m.turret !== 'ok') {
       m.turretTimer = Math.max(0, m.turretTimer - TICK_DT);
-      if (m.turretTimer <= 0) m.turret = 'ok';
+      if (m.turretTimer <= 0) {
+        m.turret = 'ok';
+        m.turretHp = Math.round(max.turret * 0.8);
+      }
     }
     if (tank.repairKitCooldown > 0) {
       tank.repairKitCooldown = Math.max(0, tank.repairKitCooldown - TICK_DT);
@@ -845,7 +887,7 @@ export class GameRoom {
     if (tank.repairKitCooldown > 0) return;
     const m = tank.modules;
     if (m.tracks === 'ok' && m.engine === 'ok' && m.gun === 'ok' && m.turret === 'ok') return;
-    tank.modules = createHealthyModules();
+    tank.modules = createHealthyModules(tank.tankClass);
     tank.repairKitCooldown = REPAIR_KIT_COOLDOWN_SECONDS;
   }
 
@@ -1211,8 +1253,11 @@ export class GameRoom {
           if (armor.outcome === 'absorbed') {
             target.damageBlocked += proj.damage;
             this.getOrCreateClassStat(target).damageBlocked += proj.damage;
+            let triggeredMod: ModuleName | undefined;
             if (armor.damagedModule) {
-              this.applyModuleDamage(target, armor.damagedModule, true);
+              const modDmg = proj.damage <= 24 ? proj.damage * 1.45 : proj.damage * 1.15;
+              const modResult = this.applyModuleDamage(target, armor.damagedModule, modDmg);
+              if (modResult) triggeredMod = armor.damagedModule;
             }
             events.push({
               projectileId: proj.id,
@@ -1223,7 +1268,7 @@ export class GameRoom {
               kind: 'tank',
               outcome: 'absorbed',
               zone: armor.zone,
-              damagedModule: armor.damagedModule,
+              damagedModule: triggeredMod,
               targetId: target.id,
               attackerId: proj.ownerId,
               damage: 0,
@@ -1234,8 +1279,12 @@ export class GameRoom {
 
           // Penetration or Critical
           target.hp = Math.max(0, target.hp - armor.damage);
+          let triggeredMod: ModuleName | undefined;
           if (armor.damagedModule) {
-            this.applyModuleDamage(target, armor.damagedModule, armor.outcome === 'critical');
+            const baseModDmg = proj.damage <= 24 ? proj.damage * 1.45 : proj.damage;
+            const modDmg = baseModDmg * (armor.outcome === 'critical' ? 1.18 : 1.0);
+            const modResult = this.applyModuleDamage(target, armor.damagedModule, modDmg);
+            if (modResult) triggeredMod = armor.damagedModule;
           }
           const attacker = this.tanks.get(proj.ownerId);
           if (attacker) {
@@ -1270,7 +1319,7 @@ export class GameRoom {
             kind: 'tank',
             outcome: armor.outcome,
             zone: armor.zone,
-            damagedModule: armor.damagedModule,
+            damagedModule: triggeredMod,
             targetId: target.id,
             attackerId: proj.ownerId,
             damage: armor.damage,

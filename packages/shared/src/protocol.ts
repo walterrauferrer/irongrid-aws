@@ -12,6 +12,10 @@ export interface TankModules {
   engine: ModuleStatus;
   gun: ModuleStatus;
   turret: ModuleStatus;
+  tracksHp: number;
+  engineHp: number;
+  gunHp: number;
+  turretHp: number;
   tracksTimer: number;
   engineTimer: number;
   gunTimer: number;

@@ -310,6 +310,16 @@ export const BARREL_PITCH_SPEED = 1.65;
 export const SHELL_CRIT_MULTIPLIER = 1.35;
 export const SHELL_MAX_TTL = 4.8;
 
+export const MODULE_MAX_HP: Record<
+  TankClass,
+  { tracks: number; engine: number; gun: number; turret: number }
+> = {
+  light: { tracks: 50, engine: 55, gun: 50, turret: 50 },
+  medium: { tracks: 68, engine: 72, gun: 68, turret: 68 },
+  heavy: { tracks: 88, engine: 95, gun: 85, turret: 85 },
+  td: { tracks: 68, engine: 72, gun: 70, turret: 70 },
+};
+
 export const MODULE_AUTO_REPAIR_SECONDS = 8.0;
 export const TRACKS_BROKEN_REPAIR_SECONDS = 5.5;
 export const ENGINE_BROKEN_REPAIR_SECONDS = 5.5;

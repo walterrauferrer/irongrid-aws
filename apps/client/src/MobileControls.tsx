@@ -15,9 +15,10 @@ interface MobileControlsProps {
 }
 
 /**
- * WoTB Blitz multi-touch controls overlay:
- * - Bottom-left virtual joystick (throttle + hull steering)
- * - Bottom-right ergonomic Fire, Sniper 2.5x, Rockets & Repair buttons
+ * WoTB Blitz multi-touch controls using native Pointer Events + setPointerCapture:
+ * - Zero React passive touch listener bugs, zero touch+click double-firing!
+ * - Bottom-left virtual driving joystick (throttle + hull turn)
+ * - Bottom-right ergonomic Fire (hold for Light autocannon!), Sniper 2.5x, Rockets & Repair
  * - Canvas touch-drag handles 360° turret aiming simultaneously!
  */
 export function MobileControls({
@@ -34,9 +35,11 @@ export function MobileControls({
   onRepair,
 }: MobileControlsProps): React.ReactElement {
   const padRef = useRef<HTMLDivElement | null>(null);
-  const activeTouchId = useRef<number | null>(null);
+  const activePointerId = useRef<number | null>(null);
+  const firePointerId = useRef<number | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const MAX_R = 44;
+  const [firingVisual, setFiringVisual] = useState(false);
+  const MAX_R = 42;
 
   const updateStick = (clientX: number, clientY: number): void => {
     const el = padRef.current;
@@ -52,14 +55,13 @@ export function MobileControls({
       dy = (dy / dist) * MAX_R;
     }
     setKnob({ x: dx, y: dy });
-    // Up = +throttle, Left = +turn (matches WASD conventions)
     const throttle = Math.abs(dy) < 7 ? 0 : -dy / MAX_R;
     const turn = Math.abs(dx) < 7 ? 0 : -dx / MAX_R;
     onDrive(throttle, turn);
   };
 
   const resetStick = (): void => {
-    activeTouchId.current = null;
+    activePointerId.current = null;
     setKnob({ x: 0, y: 0 });
     onDrive(0, 0);
   };
@@ -69,35 +71,29 @@ export function MobileControls({
       {/* Left Thumb Virtual Driving Joystick */}
       <div
         ref={padRef}
-        onTouchStart={(e) => {
+        onPointerDown={(e) => {
           e.stopPropagation();
-          if (activeTouchId.current === null && e.changedTouches.length > 0) {
-            const t = e.changedTouches[0];
-            activeTouchId.current = t.identifier;
-            updateStick(t.clientX, t.clientY);
+          if (activePointerId.current !== null) return;
+          activePointerId.current = e.pointerId;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore on browsers without pointer capture
           }
+          updateStick(e.clientX, e.clientY);
         }}
-        onTouchMove={(e) => {
+        onPointerMove={(e) => {
+          if (e.pointerId !== activePointerId.current) return;
           e.stopPropagation();
-          if (activeTouchId.current === null) return;
-          for (let i = 0; i < e.changedTouches.length; i++) {
-            const t = e.changedTouches[i];
-            if (t.identifier === activeTouchId.current) {
-              updateStick(t.clientX, t.clientY);
-              break;
-            }
-          }
+          updateStick(e.clientX, e.clientY);
         }}
-        onTouchEnd={(e) => {
+        onPointerUp={(e) => {
+          if (e.pointerId !== activePointerId.current) return;
           e.stopPropagation();
-          for (let i = 0; i < e.changedTouches.length; i++) {
-            if (e.changedTouches[i].identifier === activeTouchId.current) {
-              resetStick();
-              break;
-            }
-          }
+          resetStick();
         }}
-        onTouchCancel={(e) => {
+        onPointerCancel={(e) => {
+          if (e.pointerId !== activePointerId.current) return;
           e.stopPropagation();
           resetStick();
         }}
@@ -116,31 +112,29 @@ export function MobileControls({
       {/* Right Thumb Tactical Combat Cluster */}
       <div
         style={st.actionCluster}
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchMove={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerMove={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {/* Repair Kit */}
           <button
             type="button"
-            onTouchStart={(e) => {
-              e.preventDefault();
+            onPointerDown={(e) => {
+              e.stopPropagation();
               onRepair();
             }}
-            onClick={onRepair}
-            className={anyModuleDamaged && repairCooldown <= 0 ? 'irongrid-pulse' : undefined}
             style={{
               ...st.roundBtn,
               borderColor:
                 repairCooldown > 0 ? '#475569' : anyModuleDamaged ? '#facc15' : '#22c55e',
               background:
                 anyModuleDamaged && repairCooldown <= 0
-                  ? 'rgba(202, 138, 4, 0.45)'
-                  : 'rgba(15, 23, 42, 0.78)',
+                  ? 'rgba(202, 138, 4, 0.52)'
+                  : 'rgba(15, 23, 42, 0.82)',
             }}
           >
-            <span style={{ fontSize: 18 }}>🔧</span>
+            <span style={{ fontSize: 17 }}>🔧</span>
             <span style={st.btnSub}>
               {repairCooldown > 0 ? `${Math.ceil(repairCooldown)}s` : 'REP'}
             </span>
@@ -150,19 +144,18 @@ export function MobileControls({
           {hasRockets && (
             <button
               type="button"
-              onTouchStart={(e) => {
-                e.preventDefault();
+              onPointerDown={(e) => {
+                e.stopPropagation();
                 onRockets();
               }}
-              onClick={onRockets}
               style={{
                 ...st.roundBtn,
                 borderColor: rocketCooldown > 0 ? '#475569' : '#fb923c',
                 background:
-                  rocketCooldown <= 0 ? 'rgba(194, 65, 12, 0.42)' : 'rgba(15, 23, 42, 0.78)',
+                  rocketCooldown <= 0 ? 'rgba(194, 65, 12, 0.48)' : 'rgba(15, 23, 42, 0.82)',
               }}
             >
-              <span style={{ fontSize: 18 }}>🚀</span>
+              <span style={{ fontSize: 17 }}>🚀</span>
               <span style={st.btnSub}>
                 {rocketCooldown > 0 ? `${Math.ceil(rocketCooldown)}s` : 'COH'}
               </span>
@@ -172,46 +165,60 @@ export function MobileControls({
           {/* Sniper Optic 2.5x */}
           <button
             type="button"
-            onTouchStart={(e) => {
-              e.preventDefault();
+            onPointerDown={(e) => {
+              e.stopPropagation();
               onToggleSniper();
             }}
-            onClick={onToggleSniper}
             style={{
               ...st.roundBtn,
               borderColor: sniperMode ? '#38bdf8' : '#64748b',
-              background: sniperMode ? 'rgba(14, 165, 233, 0.45)' : 'rgba(15, 23, 42, 0.78)',
+              background: sniperMode ? 'rgba(14, 165, 233, 0.5)' : 'rgba(15, 23, 42, 0.82)',
             }}
           >
-            <span style={{ fontSize: 18 }}>🔭</span>
+            <span style={{ fontSize: 17 }}>🔭</span>
             <span style={st.btnSub}>{sniperMode ? '2.5x' : 'ZOOM'}</span>
           </button>
         </div>
 
-        {/* Big Main Cannon Fire Button */}
+        {/* Big Main Cannon Fire Button (Hold for automatic rapid-fire!) */}
         <button
           type="button"
-          onTouchStart={(e) => {
-            e.preventDefault();
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            firePointerId.current = e.pointerId;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            setFiringVisual(true);
             onFireChange(true);
           }}
-          onTouchEnd={(e) => {
-            e.preventDefault();
+          onPointerUp={(e) => {
+            if (e.pointerId !== firePointerId.current) return;
+            e.stopPropagation();
+            firePointerId.current = null;
+            setFiringVisual(false);
             onFireChange(false);
           }}
-          onTouchCancel={() => onFireChange(false)}
-          onMouseDown={() => onFireChange(true)}
-          onMouseUp={() => onFireChange(false)}
+          onPointerCancel={(e) => {
+            if (e.pointerId !== firePointerId.current) return;
+            e.stopPropagation();
+            firePointerId.current = null;
+            setFiringVisual(false);
+            onFireChange(false);
+          }}
           style={{
             ...st.fireBtn,
+            transform: firingVisual ? 'scale(0.93)' : 'scale(1)',
             borderColor: reloadRemaining <= 0 ? '#ef4444' : '#f59e0b',
             background:
               reloadRemaining <= 0
-                ? 'radial-gradient(circle, rgba(220,38,38,0.88), rgba(153,27,27,0.88))'
-                : 'rgba(30, 41, 59, 0.78)',
+                ? 'radial-gradient(circle, rgba(220,38,38,0.92), rgba(153,27,27,0.92))'
+                : 'rgba(30, 41, 59, 0.82)',
           }}
         >
-          <span style={{ fontSize: 26 }}>🔥</span>
+          <span style={{ fontSize: 24 }}>🔥</span>
           <span style={{ fontSize: 11, fontWeight: 900 }}>
             {reloadRemaining <= 0 ? 'FUEGO' : `${reloadRemaining.toFixed(1)}s`}
           </span>
@@ -223,52 +230,54 @@ export function MobileControls({
 
 const st: Record<string, React.CSSProperties> = {
   joystickBase: {
-    position: 'absolute',
-    bottom: 20,
-    left: 20,
-    zIndex: 35,
-    width: 126,
-    height: 126,
+    position: 'fixed',
+    bottom: 'max(14px, env(safe-area-inset-bottom))',
+    left: 'max(14px, env(safe-area-inset-left))',
+    zIndex: 55,
+    width: 118,
+    height: 118,
     borderRadius: '50%',
-    background: 'rgba(15, 23, 42, 0.52)',
-    border: '2px solid rgba(148, 163, 184, 0.55)',
+    background: 'rgba(15, 23, 42, 0.56)',
+    border: '2px solid rgba(148, 163, 184, 0.65)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     touchAction: 'none',
     userSelect: 'none',
+    pointerEvents: 'auto',
   },
   joystickGuide: {
     position: 'absolute',
-    top: 6,
+    top: 5,
     fontSize: 10,
     color: 'rgba(226, 232, 240, 0.45)',
     pointerEvents: 'none',
   },
   joystickKnob: {
-    width: 50,
-    height: 50,
+    width: 48,
+    height: 48,
     borderRadius: '50%',
-    background: 'radial-gradient(circle, rgba(248,250,252,0.85), rgba(148,163,184,0.75))',
+    background: 'radial-gradient(circle, rgba(248,250,252,0.88), rgba(148,163,184,0.78))',
     border: '2px solid #0f172a',
     boxShadow: '0 4px 12px rgba(0,0,0,0.45)',
     pointerEvents: 'none',
   },
   actionCluster: {
-    position: 'absolute',
-    bottom: 18,
-    right: 18,
-    zIndex: 35,
+    position: 'fixed',
+    bottom: 'max(14px, env(safe-area-inset-bottom))',
+    right: 'max(14px, env(safe-area-inset-right))',
+    zIndex: 55,
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'flex-end',
-    gap: 10,
+    gap: 8,
     touchAction: 'none',
     userSelect: 'none',
+    pointerEvents: 'auto',
   },
   roundBtn: {
-    width: 54,
-    height: 54,
+    width: 50,
+    height: 50,
     borderRadius: '50%',
     border: '2px solid',
     color: '#f8fafc',
@@ -286,8 +295,8 @@ const st: Record<string, React.CSSProperties> = {
     marginTop: -2,
   },
   fireBtn: {
-    width: 82,
-    height: 82,
+    width: 78,
+    height: 78,
     borderRadius: '50%',
     border: '3px solid',
     color: '#ffffff',
@@ -298,5 +307,6 @@ const st: Record<string, React.CSSProperties> = {
     boxShadow: '0 6px 20px rgba(0,0,0,0.55)',
     cursor: 'pointer',
     touchAction: 'none',
+    transition: 'transform 60ms ease-out',
   },
 };

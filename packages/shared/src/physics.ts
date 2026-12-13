@@ -3,6 +3,7 @@ import {
   BARREL_MIN_PITCH,
   BARREL_PITCH_SPEED,
   MAPS,
+  MODULE_MAX_HP,
   SHELL_CRIT_MULTIPLIER,
   TANK_CLASSES,
   TANK_HEIGHT,
@@ -12,6 +13,7 @@ import {
   type GameBalanceConfig,
   type MapDefinition,
   type Obstacle,
+  type TankClass,
 } from './constants.js';
 import type {
   ImpactOutcome,
@@ -41,12 +43,17 @@ export function rotateTowards(current: number, target: number, maxDelta: number)
   return normalizeAngle(current + Math.sign(diff) * maxDelta);
 }
 
-export function createHealthyModules(): TankModules {
+export function createHealthyModules(tankClass: TankClass = 'medium'): TankModules {
+  const max = MODULE_MAX_HP[tankClass] ?? MODULE_MAX_HP.medium;
   return {
     tracks: 'ok',
     engine: 'ok',
     gun: 'ok',
     turret: 'ok',
+    tracksHp: max.tracks,
+    engineHp: max.engine,
+    gunHp: max.gun,
+    turretHp: max.turret,
     tracksTimer: 0,
     engineTimer: 0,
     gunTimer: 0,
