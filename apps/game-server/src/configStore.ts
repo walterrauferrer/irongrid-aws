@@ -16,6 +16,18 @@ const REGION = process.env.AWS_REGION || 'us-east-2';
 const TABLE_NAME = process.env.TABLE_NAME || '';
 const LOCAL_CONFIG_PATH = path.resolve(process.cwd(), 'data', 'balance-config.json');
 
+/**
+ * Bootstrap admin emails can be overridden directly from AWS ECS Environment Variables (`ADMIN_EMAILS`)
+ * or edited live in DynamoDB (`PK=CONFIG#GAME`, `SK=BALANCE`) without redeploying code!
+ */
+function getEnvAdminEmails(): string[] {
+  const raw = process.env.ADMIN_EMAILS || SUPER_ADMIN_EMAIL;
+  return raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e.includes('@') && e.length <= 120);
+}
+
 const ddbDoc = TABLE_NAME
   ? DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }))
   : null;
@@ -76,7 +88,7 @@ function sanitizeConfig(raw: Partial<GameBalanceConfig> | undefined): GameBalanc
   }
   const rockets = sanitizeRocketBalance(raw?.rockets, defaults.rockets);
 
-  const emailSet = new Set<string>([SUPER_ADMIN_EMAIL]);
+  const emailSet = new Set<string>(getEnvAdminEmails());
   if (Array.isArray(raw?.adminEmails)) {
     for (const e of raw.adminEmails) {
       const clean = String(e || '').trim().toLowerCase();
@@ -133,7 +145,7 @@ export function getBalanceConfig(): GameBalanceConfig {
 export function isAdminEmail(email: string): boolean {
   const clean = (email || '').trim().toLowerCase();
   if (!clean) return false;
-  return clean === SUPER_ADMIN_EMAIL || currentConfig.adminEmails.includes(clean);
+  return getEnvAdminEmails().includes(clean) || currentConfig.adminEmails.includes(clean);
 }
 
 export async function saveBalanceConfig(
@@ -166,7 +178,7 @@ export async function saveBalanceConfig(
 
 export async function resetBalanceConfig(updatedBy: string): Promise<GameBalanceConfig> {
   const defaults = createDefaultBalanceConfig();
-  // Preserve delegated admin emails when resetting tank balance numbers!
-  defaults.adminEmails = [...new Set([SUPER_ADMIN_EMAIL, ...currentConfig.adminEmails])];
+  // Preserve delegated & AWS-configured admin emails when resetting tank balance numbers!
+  defaults.adminEmails = [...new Set([...getEnvAdminEmails(), ...currentConfig.adminEmails])];
   return saveBalanceConfig(defaults, updatedBy);
 }

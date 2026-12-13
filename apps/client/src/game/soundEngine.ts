@@ -368,6 +368,69 @@ export class SoundEngine {
     });
   }
 
+  public playCountdownTick(isStartHorn = false): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (isStartHorn) {
+      // Deep heroic brass battle horn on "¡FUEGO!"
+      [196, 293.66, 392].forEach((freq) => {
+        const osc = this.ctx!.createOscillator();
+        const gain = this.ctx!.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        const filter = this.ctx!.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 920;
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx!.destination);
+        osc.start(now);
+        osc.stop(now + 0.58);
+      });
+    } else {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(660, now);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    }
+  }
+
+  public playMatchResult(outcome: 'win' | 'loss' | 'draw'): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes =
+      outcome === 'win'
+        ? [392, 493.88, 587.33, 783.99]
+        : outcome === 'loss'
+          ? [329.63, 293.66, 261.63, 220]
+          : [440, 440, 523.25];
+    notes.forEach((freq, i) => {
+      const start = now + i * 0.13;
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = outcome === 'win' ? 'triangle' : 'sawtooth';
+      const filter = this.ctx!.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = outcome === 'win' ? 1800 : 750;
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.11, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx!.destination);
+      osc.start(start);
+      osc.stop(start + 0.38);
+    });
+  }
+
   private playNoiseBurst(duration: number, cutoffHz: number, volume: number): void {
     if (!this.ctx) return;
     const sampleRate = this.ctx.sampleRate;

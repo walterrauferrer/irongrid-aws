@@ -1,5 +1,5 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 
 const REGION = process.env.AWS_REGION || 'us-east-2';
@@ -123,6 +123,47 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         })
       );
       return json(202, { accepted: true });
+    }
+
+    // Strict max-1 password recovery per email every 24h (protects daily Cognito email quota!)
+    if (method === 'POST' && path.endsWith('/recovery-guard')) {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(event.body || '{}') as Record<string, unknown>;
+      } catch {
+        return json(400, { error: 'Invalid JSON' });
+      }
+      const cleanEmail = String(parsed.email || '').trim().toLowerCase().slice(0, 120);
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return json(400, { error: 'Correo inválido' });
+      }
+      const now = Date.now();
+      const cooldownMs = 24 * 60 * 60 * 1000;
+      const pk = `RECOVERY#${cleanEmail}`;
+      const existing = await ddb.send(
+        new GetCommand({ TableName: TABLE_NAME, Key: { PK: pk, SK: 'DAILY' } })
+      );
+      const lastTs = Number(existing.Item?.lastRequestedAt || 0);
+      if (lastTs > 0 && now - lastTs < cooldownMs) {
+        const hoursLeft = Math.max(1, Math.ceil((cooldownMs - (now - lastTs)) / 3_600_000));
+        return json(429, {
+          allowed: false,
+          message: `Límite diario alcanzado: solo se permite 1 recuperación de contraseña por día. Intentá de nuevo en ~${hoursLeft} h.`,
+        });
+      }
+      await ddb.send(
+        new PutCommand({
+          TableName: TABLE_NAME,
+          Item: {
+            PK: pk,
+            SK: 'DAILY',
+            entityType: 'RECOVERY_GUARD',
+            lastRequestedAt: now,
+            updatedAt: new Date(now).toISOString(),
+          },
+        })
+      );
+      return json(200, { allowed: true });
     }
 
   if (method === 'GET' && path.endsWith('/leaderboard')) {

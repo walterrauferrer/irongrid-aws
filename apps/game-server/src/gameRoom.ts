@@ -158,6 +158,8 @@ export class GameRoom {
   public readonly map: MapDefinition;
   public readonly maxPerTeam: number;
   public readonly fillBots: boolean;
+  public readonly waitInLobby: boolean;
+  public hostId: string;
   public readonly scoreToWin: number;
   public readonly createdAt: number = Date.now();
   public status: RoomStatus = 'waiting';
@@ -194,6 +196,8 @@ export class GameRoom {
     gameType: GameType,
     mapId: MapId,
     fillBots: boolean,
+    waitInLobby: boolean,
+    hostId: string,
     onChange: () => void
   ) {
     this.roomId = roomId;
@@ -208,6 +212,9 @@ export class GameRoom {
     this.timeRemaining =
       matchLength === 'war' ? WAR_MATCH_DURATION_SECONDS : MATCH_DURATION_SECONDS;
     this.fillBots = fillBots;
+    this.waitInLobby = waitInLobby;
+    this.hostId = hostId;
+    this.status = waitInLobby ? 'staging' : 'waiting';
     this.onChange = onChange;
 
     this.flags = this.map.flags.map((f) => ({
@@ -263,33 +270,58 @@ export class GameRoom {
       axisCount,
       humanCount: this.clients.size,
       fillBots: this.fillBots,
+      waitInLobby: this.waitInLobby,
+      hostId: this.hostId,
       status: this.status,
       createdAt: this.createdAt,
     };
   }
 
+  public getHumanCounts(): { allies: number; axis: number; total: number } {
+    let allies = 0;
+    let axis = 0;
+    for (const t of this.tanks.values()) {
+      if (!t.isBot) {
+        if (t.team === 'allies') allies++;
+        else axis++;
+      }
+    }
+    return { allies, axis, total: allies + axis };
+  }
+
+  public hasHumanSlot(): boolean {
+    if (this.status === 'finished') return false;
+    const h = this.getHumanCounts();
+    return h.allies < this.maxPerTeam || h.axis < this.maxPerTeam;
+  }
+
   public addPlayer(player: ConnectedPlayer, preferredTeam?: Team): Team | null {
     if (this.status === 'finished') return null;
 
-    let alliesHumans = 0;
-    let axisHumans = 0;
-    for (const t of this.tanks.values()) {
-      if (!t.isBot) {
-        if (t.team === 'allies') alliesHumans++;
-        else axisHumans++;
-      }
-    }
+    const { allies: alliesHumans, axis: axisHumans } = this.getHumanCounts();
 
     let team: Team | null = null;
     if (preferredTeam === 'allies' && alliesHumans < this.maxPerTeam) {
-      // Without bots, avoid creating a 2v0 waiting stall when the other team is still empty
-      if (!this.fillBots && alliesHumans >= 1 && axisHumans === 0 && axisHumans < this.maxPerTeam) {
+      // In staging lobby, NEVER auto-balance teams! Only avoid 2v0 stall on auto-start no-bot rooms
+      if (
+        this.status !== 'staging' &&
+        !this.fillBots &&
+        alliesHumans >= 1 &&
+        axisHumans === 0 &&
+        axisHumans < this.maxPerTeam
+      ) {
         team = 'axis';
       } else {
         team = 'allies';
       }
     } else if (preferredTeam === 'axis' && axisHumans < this.maxPerTeam) {
-      if (!this.fillBots && axisHumans >= 1 && alliesHumans === 0 && alliesHumans < this.maxPerTeam) {
+      if (
+        this.status !== 'staging' &&
+        !this.fillBots &&
+        axisHumans >= 1 &&
+        alliesHumans === 0 &&
+        alliesHumans < this.maxPerTeam
+      ) {
         team = 'allies';
       } else {
         team = 'axis';
@@ -303,6 +335,10 @@ export class GameRoom {
     }
 
     if (!team) return null;
+
+    if (!this.hostId || !this.clients.has(this.hostId)) {
+      this.hostId = player.id;
+    }
 
     // Hot-swap a bot if team already full
     const teamTanks = [...this.tanks.values()].filter((t) => t.team === team);
@@ -326,7 +362,7 @@ export class GameRoom {
     this.inputs.set(player.id, { ...DEFAULT_INPUT, turretYaw: spawn.yaw });
     this.lastHumanTime = Date.now();
 
-    if (this.fillBots) {
+    if (this.fillBots && this.status !== 'staging') {
       this.ensureBotsFilled();
     }
 
@@ -335,13 +371,69 @@ export class GameRoom {
     return team;
   }
 
+  public switchTeam(playerId: string): Team | null {
+    const tank = this.tanks.get(playerId);
+    if (!tank || tank.isBot || this.status === 'finished') return null;
+    const targetTeam: Team = tank.team === 'allies' ? 'axis' : 'allies';
+    const targetHumans = [...this.tanks.values()].filter(
+      (t) => !t.isBot && t.team === targetTeam
+    ).length;
+    if (targetHumans >= this.maxPerTeam) return null;
+
+    // Make room if a bot occupies the target team
+    const targetTanks = [...this.tanks.values()].filter((t) => t.team === targetTeam);
+    if (targetTanks.length >= this.maxPerTeam) {
+      const botToRemove = targetTanks.find((t) => t.isBot);
+      if (botToRemove) {
+        this.tanks.delete(botToRemove.id);
+        this.inputs.delete(botToRemove.id);
+        this.botBrains.delete(botToRemove.id);
+        this.rocketSalvos.delete(botToRemove.id);
+      }
+    }
+
+    tank.team = targetTeam;
+    const sp = this.getSpawnPoint(targetTeam, Math.floor(Math.random() * 6));
+    tank.x = sp.x;
+    tank.z = sp.z;
+    tank.bodyYaw = sp.yaw;
+    tank.turretYaw = sp.yaw;
+    tank.speed = 0;
+    tank.spawnProtection = SPAWN_PROTECTION_SECONDS;
+    if (this.status === 'playing' && !tank.alive) {
+      tank.alive = true;
+      tank.respawnRemaining = 0;
+      this.applyClassToTank(tank, tank.pendingClass);
+    }
+
+    if (this.fillBots && this.status !== 'staging') {
+      this.ensureBotsFilled();
+    }
+    this.onChange();
+    return targetTeam;
+  }
+
+  public startMatch(playerId: string): boolean {
+    if (this.status !== 'staging') return false;
+    if (this.hostId && this.clients.has(this.hostId) && playerId !== this.hostId) {
+      return false;
+    }
+    if (this.fillBots) {
+      this.ensureBotsFilled();
+    }
+    this.status = 'waiting';
+    this.evaluateMatchStart();
+    this.onChange();
+    return true;
+  }
+
   public selectClass(playerId: string, tankClass: TankClass): void {
     const tank = this.tanks.get(playerId);
     if (!tank || !TANK_CLASSES[tankClass]) return;
     tank.pendingClass = tankClass;
 
-    // Apply immediately during waiting or pre-match countdown!
-    if (this.status === 'waiting' || this.status === 'countdown') {
+    // Apply immediately during staging, waiting, or pre-match countdown!
+    if (this.status === 'staging' || this.status === 'waiting' || this.status === 'countdown') {
       this.applyClassToTank(tank, tankClass);
     }
   }
@@ -353,7 +445,12 @@ export class GameRoom {
     this.rocketSalvos.delete(playerId);
     this.lastHumanTime = Date.now();
 
-    if (this.fillBots && this.clients.size > 0 && this.status !== 'finished') {
+    if (this.hostId === playerId) {
+      const nextHost = this.clients.keys().next().value;
+      this.hostId = nextHost ?? '';
+    }
+
+    if (this.fillBots && this.clients.size > 0 && this.status !== 'finished' && this.status !== 'staging') {
       this.ensureBotsFilled();
     }
     this.onChange();
@@ -1397,7 +1494,15 @@ export class GameRoom {
             zone: armor.zone,
             damagedModule: triggeredMod,
             targetId: target.id,
+            targetName: target.name,
+            targetTeam: target.team,
+            targetClass: target.tankClass,
             attackerId: proj.ownerId,
+            attackerName: attacker?.name,
+            attackerTeam: attacker?.team,
+            attackerClass: attacker?.tankClass,
+            attackerX: attacker?.x,
+            attackerZ: attacker?.z,
             damage: armor.damage,
             destroyed,
           });
@@ -1422,6 +1527,7 @@ export class GameRoom {
       tick: this.tickCount,
       serverTime: Date.now(),
       status: this.status,
+      hostId: this.hostId,
       countdownRemaining: Math.ceil(this.countdownRemaining),
       timeRemaining: Math.ceil(this.timeRemaining),
       scoreToWin: this.scoreToWin,
@@ -1476,7 +1582,8 @@ export class GameRoom {
         bounces: t.bounces,
         flagsCaptured: t.flagsCaptured,
         classStats: this.playerClassStats.get(t.id),
-        isBot: t.isBot,
+        // Exclude Demo Guest sessions from ranked leaderboard aggregation!
+        isBot: t.isBot || t.id.startsWith('guest-'),
       })),
     };
 

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
   MAPS,
+  MAPS_BY_GAME_TYPE,
   type GameType,
   type MapId,
   type MatchLength,
@@ -81,6 +82,7 @@ export class RoomManager {
       gameType?: GameType;
       mapId?: MapId;
       fillBots?: boolean;
+      waitInLobby?: boolean;
       preferredTeam?: Team;
     }
   ): { room: GameRoom; team: Team; error?: undefined } | { error: string; room?: undefined } {
@@ -108,6 +110,7 @@ export class RoomManager {
           ? 'flag_valley'
           : 'fortress';
     const fillBots = options?.fillBots ?? true;
+    const waitInLobby = Boolean(options?.waitInLobby);
     const roomId = `room-${crypto.randomBytes(3).toString('hex')}`;
     const cleanName = (
       name || `${gameType === 'capture' ? 'Banderas' : 'Eliminación'} ${mode.toUpperCase()}`
@@ -115,9 +118,20 @@ export class RoomManager {
       .trim()
       .slice(0, 32);
 
-    const room = new GameRoom(roomId, cleanName, mode, matchLength, gameType, mapId, fillBots, () => {
-      this.broadcastRooms();
-    });
+    const room = new GameRoom(
+      roomId,
+      cleanName,
+      mode,
+      matchLength,
+      gameType,
+      mapId,
+      fillBots,
+      waitInLobby,
+      creator.id,
+      () => {
+        this.broadcastRooms();
+      }
+    );
     this.rooms.set(roomId, room);
 
     const team = room.addPlayer(creator, options?.preferredTeam);
@@ -159,6 +173,49 @@ export class RoomManager {
     this.playerRoom.set(player.id, roomId);
     this.broadcastRooms();
     return { room, team };
+  }
+
+  /**
+   * Quick Match: joins a random active room with available human slots (always placing the player
+   * on the team with FEWER real human players!), or auto-creates a random map/mode match with bots.
+   */
+  public quickMatch(
+    player: ConnectedPlayer
+  ): { room: GameRoom; team: Team; error?: undefined } | { error: string; room?: undefined } {
+    this.leaveCurrentRoom(player.id);
+
+    const candidates = [...this.rooms.values()].filter(
+      (r) => r.status !== 'finished' && r.hasHumanSlot()
+    );
+
+    if (candidates.length > 0) {
+      const picked = candidates[Math.floor(Math.random() * candidates.length)];
+      const humans = picked.getHumanCounts();
+      const targetTeam: Team =
+        humans.allies < humans.axis
+          ? 'allies'
+          : humans.axis < humans.allies
+            ? 'axis'
+            : Math.random() < 0.5
+              ? 'allies'
+              : 'axis';
+      const joined = this.joinRoom(picked.roomId, player, targetTeam);
+      if (joined) return joined;
+    }
+
+    // No open room -> create a random Blitz match with bots immediately!
+    const gameType: GameType = Math.random() < 0.55 ? 'capture' : 'elimination';
+    const mapPool = MAPS_BY_GAME_TYPE[gameType];
+    const mapId = mapPool[Math.floor(Math.random() * mapPool.length)];
+    const mode: RoomMode = Math.random() < 0.5 ? '2v2' : '5v5';
+    return this.createRoom(`${MAPS[mapId].name} Rápida`, player, {
+      mode,
+      matchLength: 'blitz',
+      gameType,
+      mapId,
+      fillBots: true,
+      waitInLobby: false,
+    });
   }
 
   public getPlayerRoom(playerId: string): GameRoom | undefined {

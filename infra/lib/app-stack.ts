@@ -174,7 +174,7 @@ export class IronGridAppStack extends cdk.Stack {
         target: 'node22',
       },
     });
-    table.grantReadData(apiHandler);
+    table.grantReadWriteData(apiHandler);
 
     const matchConsumerLogGroup = new logs.LogGroup(this, 'MatchConsumerLogs', {
       retention: logs.RetentionDays.ONE_WEEK,
@@ -272,6 +272,11 @@ export class IronGridAppStack extends cdk.Stack {
     });
     httpApi.addRoutes({
       path: '/api/client-error',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/api/recovery-guard',
       methods: [apigwv2.HttpMethod.POST],
       integration: apiIntegration,
     });
@@ -403,6 +408,8 @@ export class IronGridAppStack extends cdk.Stack {
         EVENT_BUS_NAME: eventBus.eventBusName,
         COGNITO_USER_POOL_ID: userPool.userPoolId,
         COGNITO_CLIENT_ID: userPoolClient.userPoolClientId,
+        ADMIN_EMAILS: process.env.ADMIN_EMAILS || 'walterrauferrer@gmail.com',
+        MAX_GUEST_SLOTS: '12',
       },
       secrets: {
         ORIGIN_VERIFY_SECRET: ecs.Secret.fromSecretsManager(originVerifySecret),

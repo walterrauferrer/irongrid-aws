@@ -88,7 +88,10 @@ export class GameWsClient {
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams();
-    if (this.session.idToken) {
+    if (this.session.mode === 'guest') {
+      params.set('guest', '1');
+      params.set('callsign', this.session.callsign);
+    } else if (this.session.idToken) {
       params.set('token', this.session.idToken);
     } else {
       params.set('email', this.session.email);

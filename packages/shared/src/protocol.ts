@@ -3,7 +3,7 @@ import type { GameBalanceConfig, GameType, MapId, TankClass, Team } from './cons
 export type { GameBalanceConfig, GameType, MapId, TankClass, Team };
 export type RoomMode = '1v1' | '2v2' | '5v5' | '7v7';
 export type MatchLength = 'blitz' | 'war';
-export type RoomStatus = 'waiting' | 'countdown' | 'playing' | 'finished';
+export type RoomStatus = 'staging' | 'waiting' | 'countdown' | 'playing' | 'finished';
 export type ModuleName = 'tracks' | 'engine' | 'gun' | 'turret';
 export type ModuleStatus = 'ok' | 'damaged' | 'broken';
 export type ProjectileKind = 'shell' | 'rocket';
@@ -108,6 +108,8 @@ export interface RoomSummary {
   readonly axisCount: number;
   readonly humanCount: number;
   readonly fillBots: boolean;
+  readonly waitInLobby?: boolean;
+  readonly hostId?: string;
   readonly status: RoomStatus;
   readonly createdAt: number;
 }
@@ -125,7 +127,15 @@ export interface HitEvent {
   readonly zone?: 'front' | 'side' | 'rear' | 'tracks' | 'turret';
   readonly damagedModule?: ModuleName;
   readonly targetId?: string;
+  readonly targetName?: string;
+  readonly targetTeam?: Team;
+  readonly targetClass?: TankClass;
   readonly attackerId?: string;
+  readonly attackerName?: string;
+  readonly attackerTeam?: Team;
+  readonly attackerClass?: TankClass;
+  readonly attackerX?: number;
+  readonly attackerZ?: number;
   readonly damage?: number;
   readonly destroyed?: boolean;
 }
@@ -213,10 +223,14 @@ export type ClientMessage =
       gameType?: GameType;
       mapId?: MapId;
       fillBots?: boolean;
+      waitInLobby?: boolean;
       preferredTeam?: Team;
       callsign?: string;
     }
   | { type: 'join_room'; roomId: string; preferredTeam?: Team; callsign?: string }
+  | { type: 'quick_match'; callsign?: string }
+  | { type: 'switch_team' }
+  | { type: 'start_match' }
   | { type: 'select_class'; tankClass: TankClass }
   | { type: 'leave_room' }
   | { type: 'input'; input: PlayerInput }
@@ -233,11 +247,13 @@ export type ServerMessage =
       email: string;
       callsign: string;
       isAdmin: boolean;
+      isGuest?: boolean;
       balanceConfig: GameBalanceConfig;
       rooms: RoomSummary[];
       presence: PresenceStats;
       lobbyChat: ChatMessage[];
     }
+  | { type: 'guest_queue'; position: number; totalWaiting: number; maxSlots: number }
   | { type: 'balance_updated'; balanceConfig: GameBalanceConfig; isAdmin: boolean; notice?: string }
   | { type: 'rooms_list'; rooms: RoomSummary[]; presence: PresenceStats }
   | { type: 'presence'; presence: PresenceStats }
@@ -252,6 +268,8 @@ export type ServerMessage =
       gameType: GameType;
       mapId: MapId;
       maxPerTeam: number;
+      waitInLobby: boolean;
+      hostId: string;
       roomChat: ChatMessage[];
     }
   | {
@@ -259,6 +277,7 @@ export type ServerMessage =
       tick: number;
       serverTime: number;
       status: RoomStatus;
+      hostId: string;
       countdownRemaining: number;
       timeRemaining: number;
       scoreToWin: number;

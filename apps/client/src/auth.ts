@@ -16,7 +16,18 @@ export interface AuthSession {
   email: string;
   callsign: string;
   idToken: string;
-  mode: 'cognito' | 'dev';
+  mode: 'cognito' | 'dev' | 'guest';
+}
+
+export function createGuestSession(preferredCallsign?: string): AuthSession {
+  const tag = Math.floor(100 + Math.random() * 899);
+  const clean = (preferredCallsign || `Invitado-${tag}`).trim().slice(0, 20);
+  return {
+    email: 'guest@protoblitz.demo',
+    callsign: clean || `Invitado-${tag}`,
+    idToken: '',
+    mode: 'guest',
+  };
 }
 
 export interface SignInResult {
@@ -266,6 +277,32 @@ export async function startForgotPassword(cfg: RuntimeConfig, email: string): Pr
   if (!cleanEmail.includes('@')) {
     throw new Error('Ingresá tu correo electrónico registrado.');
   }
+  // Enforce server-side max 1 recovery per day per email (protects daily Cognito quota!)
+  try {
+    const guardRes = await fetch('/api/recovery-guard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail }),
+    });
+    if (guardRes.status === 429) {
+      const data = (await guardRes.json().catch(() => ({}))) as { message?: string };
+      throw new Error(
+        data.message || 'Límite diario alcanzado: solo se permite 1 recuperación por día.'
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && /Límite diario|recuperación/i.test(err.message)) {
+      throw err;
+    }
+    // Local dev without API Lambda: fallback to client localStorage 24h guard
+    const lsKey = `protoblitz_rec_${cleanEmail}`;
+    const lastTs = Number(localStorage.getItem(lsKey) || '0');
+    if (lastTs > 0 && Date.now() - lastTs < 86_400_000) {
+      throw new Error('Límite diario alcanzado: solo se permite 1 recuperación de contraseña por día.');
+    }
+    localStorage.setItem(lsKey, String(Date.now()));
+  }
+
   if (!cfg.userPoolId || !cfg.userPoolClientId) {
     return; // Dev mode preview
   }

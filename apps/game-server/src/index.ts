@@ -31,6 +31,7 @@ const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || '';
 const COGNITO_CLIENT_ID = process.env.COGNITO_CLIENT_ID || '';
 const MAX_CONNECTIONS_PER_NODE = 150;
 const MAX_WS_MESSAGES_PER_SEC = 45;
+const MAX_GUEST_SLOTS = Math.max(1, Number(process.env.MAX_GUEST_SLOTS || 12));
 
 function logEvent(
   level: 'INFO' | 'WARN' | 'ERROR',
@@ -148,14 +149,22 @@ server.on('upgrade', async (req, socket, head) => {
       return;
     }
 
-    let playerId = `dev-${crypto.randomBytes(4).toString('hex')}`;
-    let email = url.searchParams.get('email') || 'dev@local.test';
-    let callsign = (url.searchParams.get('callsign') || email.split('@')[0] || 'Comandante')
+    const isGuestRequest = url.searchParams.get('guest') === '1';
+    let playerId = isGuestRequest
+      ? `guest-${crypto.randomBytes(4).toString('hex')}`
+      : `dev-${crypto.randomBytes(4).toString('hex')}`;
+    let email = isGuestRequest ? 'guest@protoblitz.demo' : url.searchParams.get('email') || 'dev@local.test';
+    let callsign = (
+      url.searchParams.get('callsign') ||
+      (isGuestRequest ? `Invitado-${crypto.randomBytes(2).toString('hex').toUpperCase()}` : email.split('@')[0]) ||
+      'Comandante'
+    )
       .trim()
       .slice(0, 20);
+    let isGuest = isGuestRequest;
 
     const token = url.searchParams.get('token');
-    if (jwtVerifier) {
+    if (jwtVerifier && !isGuestRequest) {
       if (!token) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
@@ -176,10 +185,11 @@ server.on('upgrade', async (req, socket, head) => {
           email.split('@')[0] ||
           'Comandante'
       ).slice(0, 20);
+      isGuest = false;
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, { playerId, email, callsign });
+      wss.emit('connection', ws, { playerId, email, callsign, isGuest });
     });
   } catch (err) {
     logEvent('WARN', 'ws_upgrade_rejected', { reason: (err as Error).message });
@@ -192,6 +202,8 @@ interface SessionContext {
   playerId: string;
   email: string;
   callsign: string;
+  isGuest: boolean;
+  inGuestQueue: boolean;
   rateWindowStart: number;
   rateMsgCount: number;
   rateStrikes: number;
@@ -203,6 +215,8 @@ interface SessionContext {
 
 const activeSessions = new Map<WebSocket, SessionContext>();
 const socketByPlayerId = new Map<string, WebSocket>();
+const activeGuestSockets = new Set<WebSocket>();
+const guestQueue: WebSocket[] = [];
 const lobbyChatHistory: ChatMessage[] = [];
 
 const CHAT_MAX_LEN = 160;
@@ -246,35 +260,21 @@ function broadcastBalanceUpdate(notice?: string): void {
   }
 }
 
-wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; callsign: string }) => {
-  // Enforce max 1 active WebSocket session per authenticated Cognito sub (anti-bot flooding!)
-  const previousWs = socketByPlayerId.get(rawCtx.playerId);
-  if (previousWs && previousWs !== ws && previousWs.readyState === previousWs.OPEN) {
-    logEvent('INFO', 'ws_duplicate_session_replaced', { playerId: rawCtx.playerId });
-    send(previousWs, { type: 'error', message: 'Sesión abierta en otra pestaña o dispositivo.' });
-    previousWs.close(4001, 'Replaced by newer session');
+function admitSession(ws: WebSocket, ctx: SessionContext): void {
+  ctx.inGuestQueue = false;
+  if (ctx.isGuest) {
+    activeGuestSockets.add(ws);
   }
-
-  const ctx: SessionContext = {
-    ...rawCtx,
-    rateWindowStart: Date.now(),
-    rateMsgCount: 0,
-    rateStrikes: 0,
-    chatLastSentAt: 0,
-    chatBurstTimestamps: [],
-    chatMutedUntil: 0,
-    chatLastText: '',
-  };
-  activeSessions.set(ws, ctx);
   socketByPlayerId.set(ctx.playerId, ws);
   roomManager.addLobbyListener(ws);
 
-  const adminFlag = isAdminEmail(ctx.email);
+  const adminFlag = !ctx.isGuest && isAdminEmail(ctx.email);
   logEvent('INFO', 'ws_connected', {
     playerId: ctx.playerId,
     email: ctx.email,
     callsign: ctx.callsign,
     isAdmin: adminFlag,
+    isGuest: ctx.isGuest,
   });
 
   send(ws, {
@@ -283,11 +283,79 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
     email: ctx.email,
     callsign: ctx.callsign,
     isAdmin: adminFlag,
+    isGuest: ctx.isGuest,
     balanceConfig: getBalanceConfig(),
     rooms: roomManager.listRooms(),
     presence: roomManager.getPresence(),
     lobbyChat: [...lobbyChatHistory],
   });
+}
+
+function broadcastGuestQueuePositions(): void {
+  const totalWaiting = guestQueue.length;
+  for (let i = 0; i < guestQueue.length; i++) {
+    const qWs = guestQueue[i];
+    if (qWs.readyState === qWs.OPEN) {
+      send(qWs, {
+        type: 'guest_queue',
+        position: i + 1,
+        totalWaiting,
+        maxSlots: MAX_GUEST_SLOTS,
+      });
+    }
+  }
+}
+
+function promoteQueuedGuests(): void {
+  while (activeGuestSockets.size < MAX_GUEST_SLOTS && guestQueue.length > 0) {
+    const nextWs = guestQueue.shift();
+    if (!nextWs || nextWs.readyState !== nextWs.OPEN) continue;
+    const nextCtx = activeSessions.get(nextWs);
+    if (!nextCtx) continue;
+    admitSession(nextWs, nextCtx);
+  }
+  broadcastGuestQueuePositions();
+}
+
+wss.on(
+  'connection',
+  (ws: WebSocket, rawCtx: { playerId: string; email: string; callsign: string; isGuest: boolean }) => {
+    // Enforce max 1 active WebSocket session per authenticated Cognito sub (anti-bot flooding!)
+    if (!rawCtx.isGuest) {
+      const previousWs = socketByPlayerId.get(rawCtx.playerId);
+      if (previousWs && previousWs !== ws && previousWs.readyState === previousWs.OPEN) {
+        logEvent('INFO', 'ws_duplicate_session_replaced', { playerId: rawCtx.playerId });
+        send(previousWs, { type: 'error', message: 'Sesión abierta en otra pestaña o dispositivo.' });
+        previousWs.close(4001, 'Replaced by newer session');
+      }
+    }
+
+    const ctx: SessionContext = {
+      ...rawCtx,
+      inGuestQueue: false,
+      rateWindowStart: Date.now(),
+      rateMsgCount: 0,
+      rateStrikes: 0,
+      chatLastSentAt: 0,
+      chatBurstTimestamps: [],
+      chatMutedUntil: 0,
+      chatLastText: '',
+    };
+    activeSessions.set(ws, ctx);
+
+    // Demo Guest slot cap + live FIFO Waiting Queue!
+    if (ctx.isGuest && activeGuestSockets.size >= MAX_GUEST_SLOTS) {
+      ctx.inGuestQueue = true;
+      guestQueue.push(ws);
+      logEvent('INFO', 'guest_queued', {
+        playerId: ctx.playerId,
+        position: guestQueue.length,
+        activeGuests: activeGuestSockets.size,
+      });
+      broadcastGuestQueuePositions();
+    } else {
+      admitSession(ws, ctx);
+    }
 
   ws.on('message', (raw) => {
     // Per-socket WebSocket rate limiter (45 msg/sec max; normal client sends ~20.5 msg/sec)
@@ -321,6 +389,10 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
       return;
     }
 
+    if (ctx.inGuestQueue && msg.type !== 'ping') {
+      return; // Queued guests wait until promoted before issuing gameplay/chat actions
+    }
+
     switch (msg.type) {
       case 'ping':
         send(ws, { type: 'pong', clientTime: msg.clientTime, serverTime: Date.now() });
@@ -345,6 +417,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
             gameType: msg.gameType ?? 'capture',
             mapId: msg.mapId,
             fillBots: msg.fillBots ?? true,
+            waitInLobby: Boolean(msg.waitInLobby),
             preferredTeam: msg.preferredTeam,
           }
         );
@@ -363,6 +436,8 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           gameType: created.room.gameType,
           mapId: created.room.mapId,
           maxPerTeam: created.room.maxPerTeam,
+          waitInLobby: created.room.waitInLobby,
+          hostId: created.room.hostId,
           roomChat: created.room.getChatHistory(),
         });
         break;
@@ -393,8 +468,53 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           gameType: joined.room.gameType,
           mapId: joined.room.mapId,
           maxPerTeam: joined.room.maxPerTeam,
+          waitInLobby: joined.room.waitInLobby,
+          hostId: joined.room.hostId,
           roomChat: joined.room.getChatHistory(),
         });
+        break;
+      }
+
+      case 'quick_match': {
+        const displayName = (msg.callsign || ctx.callsign).trim().slice(0, 20) || ctx.callsign;
+        const matched = roomManager.quickMatch({ id: ctx.playerId, name: displayName, ws });
+        if (!matched.room) {
+          send(ws, { type: 'error', message: matched.error || 'No se pudo iniciar partida rápida' });
+          return;
+        }
+        send(ws, {
+          type: 'room_joined',
+          roomId: matched.room.roomId,
+          team: matched.team,
+          roomName: matched.room.name,
+          mode: matched.room.mode,
+          matchLength: matched.room.matchLength,
+          gameType: matched.room.gameType,
+          mapId: matched.room.mapId,
+          maxPerTeam: matched.room.maxPerTeam,
+          waitInLobby: matched.room.waitInLobby,
+          hostId: matched.room.hostId,
+          roomChat: matched.room.getChatHistory(),
+        });
+        break;
+      }
+
+      case 'switch_team': {
+        const room = roomManager.getPlayerRoom(ctx.playerId);
+        if (!room) break;
+        const nextTeam = room.switchTeam(ctx.playerId);
+        if (!nextTeam) {
+          send(ws, { type: 'error', message: 'El otro bando está completo.' });
+        }
+        break;
+      }
+
+      case 'start_match': {
+        const room = roomManager.getPlayerRoom(ctx.playerId);
+        if (!room) break;
+        if (!room.startMatch(ctx.playerId)) {
+          send(ws, { type: 'error', message: 'Solo el creador de la sala puede iniciar la partida.' });
+        }
         break;
       }
 
@@ -524,6 +644,16 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
     if (socketByPlayerId.get(ctx.playerId) === ws) {
       socketByPlayerId.delete(ctx.playerId);
       roomManager.leaveCurrentRoom(ctx.playerId);
+    }
+    if (ctx.isGuest) {
+      const qIdx = guestQueue.indexOf(ws);
+      if (qIdx >= 0) {
+        guestQueue.splice(qIdx, 1);
+        broadcastGuestQueuePositions();
+      }
+      if (activeGuestSockets.delete(ws)) {
+        promoteQueuedGuests();
+      }
     }
   });
 });
