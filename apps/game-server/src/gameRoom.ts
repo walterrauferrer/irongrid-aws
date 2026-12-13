@@ -34,6 +34,7 @@ import {
   resolveTankToTankCollisions,
   stepProjectile,
   stepTankMotion,
+  type ChatMessage,
   type FlagState,
   type GameType,
   type HitEvent,
@@ -93,9 +94,36 @@ const DEFAULT_INPUT: PlayerInput = {
   repair: false,
 };
 
-const ALLIES_BOT_NAMES = ['T64-Bravo', 'Leviathan-1', 'Molot-7', 'Gyro-Fox', 'Calliope-X', 'Molot-2', 'Leviathan-9'];
-const AXIS_BOT_NAMES = ['Kugel-01', 'Wurf-45', 'Koloss-1', 'Viper-X', 'Koloss-4', 'Viper-8', 'Kugel-V2'];
-const CLASS_ROTATION: readonly TankClass[] = ['medium', 'heavy', 'td', 'light'];
+const ALLIES_BOT_NAMES = [
+  '[BOT] Miller',
+  '[BOT] Carter',
+  '[BOT] Jack',
+  '[BOT] Ivan',
+  '[BOT] Cole',
+  '[BOT] Reed',
+  '[BOT] Mason',
+  '[BOT] Grant',
+];
+const AXIS_BOT_NAMES = [
+  '[BOT] Klaus',
+  '[BOT] Otto',
+  '[BOT] Hans',
+  '[BOT] Erwin',
+  '[BOT] Viktor',
+  '[BOT] Max',
+  '[BOT] Fritz',
+  '[BOT] Lukas',
+];
+const ALL_TANK_CLASSES: readonly TankClass[] = ['light', 'medium', 'heavy', 'td'];
+
+function pickRandomTankClass(previous?: TankClass): TankClass {
+  // 75% chance to switch to a different class on respawn so matches stay varied and lively!
+  if (previous && Math.random() < 0.75) {
+    const others = ALL_TANK_CLASSES.filter((c) => c !== previous);
+    return others[Math.floor(Math.random() * others.length)];
+  }
+  return ALL_TANK_CLASSES[Math.floor(Math.random() * ALL_TANK_CLASSES.length)];
+}
 
 export function maxPerTeamForMode(mode: RoomMode): number {
   if (mode === '7v7') return 7;
@@ -133,6 +161,7 @@ export class GameRoom {
     Partial<Record<TankClass, PlayerClassContribution>>
   >();
   private readonly flags: FlagState[];
+  private readonly chatHistory: ChatMessage[] = [];
   private projectiles: ProjectileState[] = [];
 
   private tickCount = 0;
@@ -319,6 +348,27 @@ export class GameRoom {
     this.inputs.set(playerId, input);
   }
 
+  public getPlayerTeam(playerId: string): Team | undefined {
+    return this.tanks.get(playerId)?.team;
+  }
+
+  public getChatHistory(): ChatMessage[] {
+    return [...this.chatHistory];
+  }
+
+  public broadcastChat(message: ChatMessage): void {
+    this.chatHistory.push(message);
+    if (this.chatHistory.length > 40) {
+      this.chatHistory.shift();
+    }
+    const payload = JSON.stringify({ type: 'chat_message', message } satisfies ServerMessage);
+    for (const client of this.clients.values()) {
+      if (client.ws.readyState === client.ws.OPEN) {
+        client.ws.send(payload);
+      }
+    }
+  }
+
   public dispose(): void {
     if (this.loopHandle) {
       clearInterval(this.loopHandle);
@@ -432,8 +482,13 @@ export class GameRoom {
   private spawnBot(team: Team, slotIndex: number): void {
     const botId = `bot-${crypto.randomBytes(3).toString('hex')}`;
     const pool = team === 'allies' ? ALLIES_BOT_NAMES : AXIS_BOT_NAMES;
-    const name = pool[this.botCounter % pool.length];
-    const tankClass = CLASS_ROTATION[this.botCounter % CLASS_ROTATION.length];
+    const usedNames = new Set([...this.tanks.values()].map((t) => t.name));
+    const available = pool.filter((n) => !usedNames.has(n));
+    const name =
+      available.length > 0
+        ? available[Math.floor(Math.random() * available.length)]
+        : `${pool[this.botCounter % pool.length]}-${this.botCounter + 1}`;
+    const tankClass = pickRandomTankClass();
     this.botCounter++;
     const spawn = this.getSpawnPoint(team, slotIndex);
     const bot = this.createTank(botId, name, team, tankClass, spawn, true);
@@ -1039,7 +1094,8 @@ export class GameRoom {
             tank.x = sp.x;
             tank.z = sp.z;
             tank.bodyYaw = sp.yaw;
-            this.applyClassToTank(tank, tank.pendingClass);
+            const nextClass = tank.isBot ? pickRandomTankClass(tank.tankClass) : tank.pendingClass;
+            this.applyClassToTank(tank, nextClass);
             tank.reloadRemaining = 0.5;
             tank.spawnProtection = SPAWN_PROTECTION_SECONDS;
             tank.alive = true;

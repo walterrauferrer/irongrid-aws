@@ -1,0 +1,126 @@
+{
+  "scopes": {
+    "LB#all#all": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 2,
+        "deaths": 0,
+        "damageDealt": 1152,
+        "damageBlocked": 736,
+        "bounces": 9,
+        "flagsCaptured": 1
+      }
+    },
+    "LB#capture#all": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 2,
+        "deaths": 0,
+        "damageDealt": 1152,
+        "damageBlocked": 736,
+        "bounces": 9,
+        "flagsCaptured": 1
+      }
+    },
+    "LB#all#medium": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 0,
+        "deaths": 0,
+        "damageDealt": 0,
+        "damageBlocked": 0,
+        "bounces": 0,
+        "flagsCaptured": 0
+      }
+    },
+    "LB#capture#medium": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 0,
+        "deaths": 0,
+        "damageDealt": 0,
+        "damageBlocked": 0,
+        "bounces": 0,
+        "flagsCaptured": 0
+      }
+    },
+    "LB#all#light": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 0,
+        "deaths": 0,
+        "damageDealt": 0,
+        "damageBlocked": 0,
+        "bounces": 0,
+        "flagsCaptured": 0
+      }
+    },
+    "LB#capture#light": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 0,
+        "deaths": 0,
+        "damageDealt": 0,
+        "damageBlocked": 0,
+        "bounces": 0,
+        "flagsCaptured": 0
+      }
+    },
+    "LB#all#heavy": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 2,
+        "deaths": 0,
+        "damageDealt": 1152,
+        "damageBlocked": 736,
+        "bounces": 9,
+        "flagsCaptured": 1
+      }
+    },
+    "LB#capture#heavy": {
+      "dev-25cc8c3c": {
+        "playerId": "dev-25cc8c3c",
+        "callsign": "WalterAdmin",
+        "wins": 1,
+        "matches": 1,
+        "kills": 2,
+        "deaths": 0,
+        "damageDealt": 1152,
+        "damageBlocked": 736,
+        "bounces": 9,
+        "flagsCaptured": 1
+      }
+    }
+  },
+  "global": {
+    "totalMatches": 1,
+    "totalKills": 7,
+    "totalDamage": 4588,
+    "totalBounces": 91,
+    "totalFlagsCaptured": 9,
+    "totalDurationSeconds": 105,
+    "alliesWins": 0,
+    "axisWins": 1
+  }
+}

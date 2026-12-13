@@ -109,6 +109,11 @@ export class IronGridAppStack extends cdk.Stack {
         requireSymbols: true,
       },
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      mfa: cognito.Mfa.OPTIONAL,
+      mfaSecondFactor: {
+        sms: false,
+        otp: true,
+      },
       userVerification: {
         emailStyle: cognito.VerificationEmailStyle.CODE,
         emailSubject: 'ProtoBlitz — Código de verificación',

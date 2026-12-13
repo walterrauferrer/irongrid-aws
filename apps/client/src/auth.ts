@@ -19,7 +19,17 @@ export interface AuthSession {
   mode: 'cognito' | 'dev';
 }
 
+export interface SignInResult {
+  session?: AuthSession;
+  needsTotp?: boolean;
+}
+
 let cachedConfig: RuntimeConfig | null = null;
+let pendingTotpUser: CognitoUser | null = null;
+let pendingTotpEmail = '';
+let pendingTotpCallsign = '';
+
+const DEV_MFA_KEY = 'protoblitz_dev_mfa_enabled';
 
 export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
   if (cachedConfig) return cachedConfig;
@@ -48,6 +58,42 @@ function getPool(cfg: RuntimeConfig): CognitoUserPool {
   });
 }
 
+function getAuthenticatedCognitoUser(cfg: RuntimeConfig): Promise<CognitoUser> {
+  return new Promise((resolve, reject) => {
+    const currentUser = getPool(cfg).getCurrentUser();
+    if (!currentUser) {
+      reject(new Error('No hay sesión activa de Amazon Cognito.'));
+      return;
+    }
+    currentUser.getSession((err: Error | null, session: CognitoUserSession | null) => {
+      if (err || !session || !session.isValid()) {
+        reject(err || new Error('Sesión expirada. Volvé a iniciar sesión.'));
+        return;
+      }
+      resolve(currentUser);
+    });
+  });
+}
+
+function sessionFromCognito(
+  session: CognitoUserSession,
+  fallbackEmail: string,
+  fallbackCallsign?: string
+): AuthSession {
+  const idToken = session.getIdToken();
+  const payload = idToken.decodePayload();
+  const resolvedEmail = String(payload['email'] || fallbackEmail);
+  const resolvedCallsign = String(
+    payload['preferred_username'] || fallbackCallsign || resolvedEmail.split('@')[0]
+  );
+  return {
+    email: resolvedEmail,
+    callsign: resolvedCallsign,
+    idToken: idToken.getJwtToken(),
+    mode: 'cognito',
+  };
+}
+
 export async function restoreSession(cfg: RuntimeConfig): Promise<AuthSession | null> {
   if (!cfg.userPoolId || !cfg.userPoolClientId) {
     const saved = sessionStorage.getItem('irongrid_dev_session');
@@ -64,11 +110,7 @@ export async function restoreSession(cfg: RuntimeConfig): Promise<AuthSession | 
         resolve(null);
         return;
       }
-      const idToken = session.getIdToken();
-      const payload = idToken.decodePayload();
-      const email = String(payload['email'] || currentUser.getUsername());
-      const callsign = String(payload['preferred_username'] || email.split('@')[0]);
-      resolve({ email, callsign, idToken: idToken.getJwtToken(), mode: 'cognito' });
+      resolve(sessionFromCognito(session, currentUser.getUsername()));
     });
   });
 }
@@ -129,7 +171,7 @@ export async function signInEmail(
   email: string,
   password: string,
   callsign?: string
-): Promise<AuthSession> {
+): Promise<SignInResult> {
   const cleanEmail = email.trim().toLowerCase();
 
   if (!cfg.userPoolId || !cfg.userPoolClientId) {
@@ -140,7 +182,7 @@ export async function signInEmail(
       mode: 'dev',
     };
     sessionStorage.setItem('irongrid_dev_session', JSON.stringify(session));
-    return session;
+    return { session };
   }
 
   const pool = getPool(cfg);
@@ -150,25 +192,290 @@ export async function signInEmail(
   return new Promise((resolve, reject) => {
     user.authenticateUser(authDetails, {
       onSuccess: (session) => {
-        const idToken = session.getIdToken();
-        const payload = idToken.decodePayload();
-        const resolvedEmail = String(payload['email'] || cleanEmail);
-        const resolvedCallsign = String(
-          payload['preferred_username'] || callsign || resolvedEmail.split('@')[0]
-        );
-        resolve({
-          email: resolvedEmail,
-          callsign: resolvedCallsign,
-          idToken: idToken.getJwtToken(),
-          mode: 'cognito',
-        });
+        pendingTotpUser = null;
+        resolve({ session: sessionFromCognito(session, cleanEmail, callsign) });
+      },
+      totpRequired: () => {
+        pendingTotpUser = user;
+        pendingTotpEmail = cleanEmail;
+        pendingTotpCallsign = callsign || '';
+        resolve({ needsTotp: true });
       },
       onFailure: (err) => reject(err),
     });
   });
 }
 
+export async function completeTotpSignIn(code: string): Promise<AuthSession> {
+  if (!pendingTotpUser) {
+    throw new Error('No hay desafío 2FA pendiente. Iniciá sesión nuevamente.');
+  }
+  const user = pendingTotpUser;
+  return new Promise((resolve, reject) => {
+    user.sendMFACode(
+      code.trim(),
+      {
+        onSuccess: (session) => {
+          pendingTotpUser = null;
+          resolve(sessionFromCognito(session, pendingTotpEmail, pendingTotpCallsign));
+        },
+        onFailure: (err) => reject(err),
+      },
+      'SOFTWARE_TOKEN_MFA'
+    );
+  });
+}
+
+/**
+ * Re-verifies the user's current password (and TOTP 2FA code if MFA is enabled)
+ * before allowing sensitive profile mutations (name, email, password, 2FA toggle).
+ */
+export async function verifySensitiveAction(
+  cfg: RuntimeConfig,
+  session: AuthSession,
+  currentPassword: string,
+  mfaEnabled: boolean,
+  totpCode?: string
+): Promise<void> {
+  if (!currentPassword || currentPassword.length < 4) {
+    throw new Error('Ingresá tu contraseña actual para confirmar este cambio.');
+  }
+  if (mfaEnabled) {
+    const cleanCode = (totpCode || '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new Error('Tenés 2FA activo: ingresá el código de 6 dígitos de tu app Authenticator.');
+    }
+  }
+  if (!cfg.userPoolId || !cfg.userPoolClientId || session.mode === 'dev') {
+    return;
+  }
+
+  const pool = getPool(cfg);
+  const user = new CognitoUser({ Username: session.email.trim().toLowerCase(), Pool: pool });
+  const authDetails = new AuthenticationDetails({
+    Username: session.email.trim().toLowerCase(),
+    Password: currentPassword,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    user.authenticateUser(authDetails, {
+      onSuccess: () => resolve(),
+      totpRequired: () => {
+        const cleanCode = (totpCode || '').trim();
+        if (!/^\d{6}$/.test(cleanCode)) {
+          reject(new Error('Ingresá tu código 2FA de 6 dígitos para confirmar esta acción.'));
+          return;
+        }
+        user.sendMFACode(
+          cleanCode,
+          {
+            onSuccess: () => resolve(),
+            onFailure: (err) => reject(err),
+          },
+          'SOFTWARE_TOKEN_MFA'
+        );
+      },
+      onFailure: (err) => reject(err),
+    });
+  });
+}
+
+export async function updateCallsignAttribute(
+  cfg: RuntimeConfig,
+  currentSession: AuthSession,
+  newCallsign: string,
+  currentPassword: string,
+  mfaEnabled: boolean,
+  totpCode?: string
+): Promise<AuthSession> {
+  const clean = newCallsign.trim().slice(0, 20);
+  if (clean.length < 2) {
+    throw new Error('El nombre de comandante debe tener al menos 2 caracteres.');
+  }
+  await verifySensitiveAction(cfg, currentSession, currentPassword, mfaEnabled, totpCode);
+
+  if (!cfg.userPoolId || !cfg.userPoolClientId || currentSession.mode === 'dev') {
+    const updated: AuthSession = { ...currentSession, callsign: clean };
+    sessionStorage.setItem('irongrid_dev_session', JSON.stringify(updated));
+    return updated;
+  }
+
+  const user = await getAuthenticatedCognitoUser(cfg);
+  await new Promise<void>((resolve, reject) => {
+    user.updateAttributes(
+      [new CognitoUserAttribute({ Name: 'preferred_username', Value: clean })],
+      (err) => {
+        if (err) reject(err);
+        else resolve();
+      }
+    );
+  });
+  return { ...currentSession, callsign: clean };
+}
+
+export async function changeUserPassword(
+  cfg: RuntimeConfig,
+  currentSession: AuthSession,
+  oldPassword: string,
+  newPassword: string,
+  mfaEnabled: boolean,
+  totpCode?: string
+): Promise<void> {
+  if (newPassword.length < 8) {
+    throw new Error('La nueva contraseña debe tener al menos 8 caracteres.');
+  }
+  await verifySensitiveAction(cfg, currentSession, oldPassword, mfaEnabled, totpCode);
+
+  if (!cfg.userPoolId || !cfg.userPoolClientId || currentSession.mode === 'dev') {
+    return;
+  }
+  const user = await getAuthenticatedCognitoUser(cfg);
+  await new Promise<void>((resolve, reject) => {
+    user.changePassword(oldPassword, newPassword, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+export async function requestEmailUpdate(
+  cfg: RuntimeConfig,
+  currentSession: AuthSession,
+  newEmail: string,
+  currentPassword: string,
+  mfaEnabled: boolean,
+  totpCode?: string
+): Promise<{ needsCode: boolean; updatedSession?: AuthSession }> {
+  const clean = newEmail.trim().toLowerCase();
+  if (!clean.includes('@') || clean.length < 5) {
+    throw new Error('Ingresá un correo electrónico válido.');
+  }
+  await verifySensitiveAction(cfg, currentSession, currentPassword, mfaEnabled, totpCode);
+
+  if (!cfg.userPoolId || !cfg.userPoolClientId || currentSession.mode === 'dev') {
+    const updated: AuthSession = { ...currentSession, email: clean };
+    sessionStorage.setItem('irongrid_dev_session', JSON.stringify(updated));
+    return { needsCode: false, updatedSession: updated };
+  }
+  const user = await getAuthenticatedCognitoUser(cfg);
+  await new Promise<void>((resolve, reject) => {
+    user.updateAttributes([new CognitoUserAttribute({ Name: 'email', Value: clean })], (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+  return { needsCode: true };
+}
+
+export async function verifyEmailUpdateCode(
+  cfg: RuntimeConfig,
+  currentSession: AuthSession,
+  newEmail: string,
+  code: string
+): Promise<AuthSession> {
+  const user = await getAuthenticatedCognitoUser(cfg);
+  await new Promise<void>((resolve, reject) => {
+    user.verifyAttribute('email', code.trim(), {
+      onSuccess: () => resolve(),
+      onFailure: (err) => reject(err),
+    });
+  });
+  return { ...currentSession, email: newEmail.trim().toLowerCase() };
+}
+
+export async function getTotpMfaStatus(cfg: RuntimeConfig): Promise<boolean> {
+  if (!cfg.userPoolId || !cfg.userPoolClientId) {
+    return localStorage.getItem(DEV_MFA_KEY) === '1';
+  }
+  try {
+    const user = await getAuthenticatedCognitoUser(cfg);
+    return await new Promise<boolean>((resolve) => {
+      user.getUserData((err, data) => {
+        if (err || !data) {
+          resolve(false);
+          return;
+        }
+        const enabled =
+          data.PreferredMfaSetting === 'SOFTWARE_TOKEN_MFA' ||
+          (Array.isArray(data.UserMFASettingList) &&
+            data.UserMFASettingList.includes('SOFTWARE_TOKEN_MFA'));
+        resolve(enabled);
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function beginTotpMfaSetup(
+  cfg: RuntimeConfig,
+  email: string
+): Promise<{ secretCode: string; otpAuthUri: string }> {
+  const buildUri = (secret: string): string =>
+    `otpauth://totp/ProtoBlitz:${encodeURIComponent(email)}?secret=${encodeURIComponent(secret)}&issuer=ProtoBlitz`;
+
+  if (!cfg.userPoolId || !cfg.userPoolClientId) {
+    const demoSecret = 'PROTOBLITZDEV2FASECRETKEY2026';
+    return { secretCode: demoSecret, otpAuthUri: buildUri(demoSecret) };
+  }
+
+  const user = await getAuthenticatedCognitoUser(cfg);
+  const secretCode = await new Promise<string>((resolve, reject) => {
+    user.associateSoftwareToken({
+      associateSecretCode: (secret) => resolve(secret),
+      onFailure: (err) => reject(err),
+    });
+  });
+  return { secretCode, otpAuthUri: buildUri(secretCode) };
+}
+
+export async function confirmTotpMfaSetup(cfg: RuntimeConfig, code: string): Promise<void> {
+  const cleanCode = code.trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    throw new Error('Ingresá el código de 6 dígitos generado por tu app Authenticator.');
+  }
+  if (!cfg.userPoolId || !cfg.userPoolClientId) {
+    localStorage.setItem(DEV_MFA_KEY, '1');
+    return;
+  }
+
+  const user = await getAuthenticatedCognitoUser(cfg);
+  await new Promise<void>((resolve, reject) => {
+    user.verifySoftwareToken(cleanCode, 'ProtoBlitz', {
+      onSuccess: () => resolve(),
+      onFailure: (err) => reject(err),
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    user.setUserMfaPreference(null, { PreferredMfa: true, Enabled: true }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+export async function disableTotpMfa(
+  cfg: RuntimeConfig,
+  session: AuthSession,
+  currentPassword: string,
+  totpCode: string
+): Promise<void> {
+  await verifySensitiveAction(cfg, session, currentPassword, true, totpCode);
+  if (!cfg.userPoolId || !cfg.userPoolClientId || session.mode === 'dev') {
+    localStorage.removeItem(DEV_MFA_KEY);
+    return;
+  }
+  const user = await getAuthenticatedCognitoUser(cfg);
+  await new Promise<void>((resolve, reject) => {
+    user.setUserMfaPreference(null, { PreferredMfa: false, Enabled: false }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
 export function signOut(cfg: RuntimeConfig): void {
+  pendingTotpUser = null;
   sessionStorage.removeItem('irongrid_dev_session');
   if (cfg.userPoolId && cfg.userPoolClientId) {
     const current = getPool(cfg).getCurrentUser();

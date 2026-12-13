@@ -386,9 +386,11 @@ export function resolveArmorImpact(
     };
   }
 
-  // Penetration!
+  // Penetration! WoTB-style ±15% random damage roll (0.85..1.15), ALWAYS rounded up (Math.ceil)!
   const isCritical = face === 'rear';
-  const damage = Math.round(proj.damage * (isCritical ? SHELL_CRIT_MULTIPLIER : 1));
+  const baseDamage = proj.damage * (isCritical ? SHELL_CRIT_MULTIPLIER : 1);
+  const rngRoll = 0.85 + Math.random() * 0.30;
+  const damage = Math.ceil(baseDamage * rngRoll);
 
   let damagedModule: ModuleName | undefined;
   if (face === 'rear') {
@@ -430,7 +432,12 @@ export function stepProjectile(
     proj.distanceTraveled += Math.hypot(proj.x - prevX, proj.z - prevZ);
 
     const groundY = getTerrainHeight(map, proj.x, proj.z);
-    if (proj.y <= groundY || Math.abs(proj.x) > map.arenaHalf || Math.abs(proj.z) > map.arenaHalf) {
+    // Generous -0.26m crest clearance prevents shots skimming over hill ridges from clipping invisible math lips
+    if (
+      proj.y <= groundY - 0.26 ||
+      Math.abs(proj.x) > map.arenaHalf ||
+      Math.abs(proj.z) > map.arenaHalf
+    ) {
       proj.y = Math.max(groundY, proj.y);
       return { hit: 'ground' };
     }
@@ -464,7 +471,27 @@ function tankMass(tankClass: TankState['tankClass']): number {
 }
 
 /**
- * Mass-weighted solid tank-to-tank collision resolution (2 solver passes + obstacle clamp).
+ * Directional hull extent along collision normal (nx, nz):
+ * Tanks are elongated steel hulls (~1.34x radius lengthwise, ~1.06x radius widthwise),
+ * so using oriented hull extent prevents front/rear fenders from clipping into each other!
+ */
+function orientedHullExtent(
+  tankClass: TankState['tankClass'],
+  bodyYaw: number,
+  nx: number,
+  nz: number
+): number {
+  const baseR = TANK_CLASSES[tankClass].radius;
+  const fwdX = Math.sin(bodyYaw);
+  const fwdZ = Math.cos(bodyYaw);
+  const cosAlign = Math.abs(nx * fwdX + nz * fwdZ);
+  const lengthR = baseR * 1.36;
+  const widthR = baseR * 1.08;
+  return widthR + (lengthR - widthR) * cosAlign;
+}
+
+/**
+ * Mass-weighted solid oriented tank-to-tank collision resolution (3 solver passes + directional stop).
  * Prevents tanks from overlapping/ghosting through each other; Heavies hold ground against Lights!
  */
 export function resolveTankToTankCollisions(
@@ -472,7 +499,7 @@ export function resolveTankToTankCollisions(
   map: MapDefinition = MAPS.fortress
 ): void {
   const alive = tanks.filter((t) => t.alive);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < alive.length; i++) {
       const a = alive[i];
       const rA = TANK_CLASSES[a.tankClass].radius;
@@ -482,22 +509,29 @@ export function resolveTankToTankCollisions(
         const b = alive[j];
         const rB = TANK_CLASSES[b.tankClass].radius;
         const mB = tankMass(b.tankClass);
-        const minDist = rA + rB + 0.15;
 
         let dx = b.x - a.x;
         let dz = b.z - a.z;
         let distSq = dx * dx + dz * dz;
+        const maxPossible = (rA + rB) * 1.45;
+        if (distSq >= maxPossible * maxPossible) continue;
 
-        if (distSq < minDist * minDist) {
-          if (distSq < 1e-6) {
-            dx = 0.01;
-            dz = 0;
-            distSq = 1e-4;
-          }
-          const dist = Math.sqrt(distSq);
+        if (distSq < 1e-6) {
+          dx = 0.01;
+          dz = 0;
+          distSq = 1e-4;
+        }
+        const dist = Math.sqrt(distSq);
+        const nx = dx / dist;
+        const nz = dz / dist;
+
+        const minDist =
+          orientedHullExtent(a.tankClass, a.bodyYaw, nx, nz) +
+          orientedHullExtent(b.tankClass, b.bodyYaw, nx, nz) +
+          0.12;
+
+        if (dist < minDist) {
           const overlap = minDist - dist;
-          const nx = dx / dist;
-          const nz = dz / dist;
 
           // Heavier tank moves proportionally less!
           const invA = 1 / mA;
@@ -511,9 +545,11 @@ export function resolveTankToTankCollisions(
           b.x += nx * pushB;
           b.z += nz * pushB;
 
-          // Dampen ramming momentum so tanks thud solidly instead of sliding!
-          a.speed *= 0.55;
-          b.speed *= 0.55;
+          // Stop forward velocity pushing directly into the other tank!
+          const aIntoB = (Math.sin(a.bodyYaw) * nx + Math.cos(a.bodyYaw) * nz) * a.speed;
+          if (aIntoB > 0) a.speed *= 0.25;
+          const bIntoA = (Math.sin(b.bodyYaw) * -nx + Math.cos(b.bodyYaw) * -nz) * b.speed;
+          if (bIntoA > 0) b.speed *= 0.25;
 
           // Re-clamp against obstacles & arena bounds so nobody is pushed into a wall
           const cA = resolveTankCollisions(a.x, a.z, rA, map);
@@ -523,6 +559,49 @@ export function resolveTankToTankCollisions(
           b.x = cB.x;
           b.z = cB.z;
         }
+      }
+    }
+  }
+}
+
+/**
+ * Fast client-side prediction collision clamp against other alive tanks so your predicted tank
+ * NEVER ghosts inside an ally or enemy tank even for 1 frame!
+ */
+export function clampPredictedTankAgainstOthers(
+  self: { x: number; z: number; speed: number; bodyYaw: number; tankClass: TankState['tankClass'] },
+  others: ReadonlyArray<{ x: number; z: number; bodyYaw: number; tankClass: TankState['tankClass'] }>,
+  map: MapDefinition
+): void {
+  const rSelf = TANK_CLASSES[self.tankClass].radius;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const other of others) {
+      let dx = self.x - other.x;
+      let dz = self.z - other.z;
+      let distSq = dx * dx + dz * dz;
+      const maxCheck = (rSelf + TANK_CLASSES[other.tankClass].radius) * 1.45;
+      if (distSq >= maxCheck * maxCheck) continue;
+      if (distSq < 1e-6) {
+        dx = 0.01;
+        dz = 0;
+        distSq = 1e-4;
+      }
+      const dist = Math.sqrt(distSq);
+      const nx = dx / dist;
+      const nz = dz / dist;
+      const minDist =
+        orientedHullExtent(self.tankClass, self.bodyYaw, nx, nz) +
+        orientedHullExtent(other.tankClass, other.bodyYaw, nx, nz) +
+        0.12;
+      if (dist < minDist) {
+        const push = minDist - dist;
+        self.x += nx * push;
+        self.z += nz * push;
+        const intoOther = (Math.sin(self.bodyYaw) * -nx + Math.cos(self.bodyYaw) * -nz) * self.speed;
+        if (intoOther > 0) self.speed *= 0.25;
+        const clamped = resolveTankCollisions(self.x, self.z, rSelf, map);
+        self.x = clamped.x;
+        self.z = clamped.z;
       }
     }
   }

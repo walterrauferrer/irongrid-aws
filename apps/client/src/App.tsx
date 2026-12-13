@@ -6,8 +6,8 @@ import {
   TANK_CLASSES,
   createDefaultBalanceConfig,
   createHealthyModules,
-  getEffectiveRocketSpec,
   getEffectiveTankSpec,
+  type ChatMessage,
   type FlagState,
   type GameBalanceConfig,
   type GameType,
@@ -20,6 +20,7 @@ import {
   type MatchSummary,
   type ModuleName,
   type ModuleStatus,
+  type PresenceStats,
   type RoomMode,
   type RoomStatus,
   type RoomSummary,
@@ -32,6 +33,7 @@ import {
 import { AdminModal } from './AdminModal';
 import { ConnectionOverlay } from './ConnectionOverlay';
 import {
+  completeTotpSignIn,
   confirmSignUpCode,
   loadRuntimeConfig,
   restoreSession,
@@ -43,6 +45,14 @@ import {
 } from './auth';
 import { LeaderboardPanel } from './LeaderboardPanel';
 import { MobileControls } from './MobileControls';
+import { ProfilePanel } from './ProfilePanel';
+import {
+  DEFAULT_PLAYER_PREFS,
+  RETICLE_THEMES,
+  loadPlayerPreferences,
+  savePlayerPreferences,
+  type PlayerPreferences,
+} from './playerPrefs';
 import {
   IconCrosshair,
   IconFlag,
@@ -109,17 +119,21 @@ function teamColor(team: Team): string {
   return team === 'allies' ? '#a3e635' : '#f87171';
 }
 
-function penColor(status: ReticleTelemetry['aimPenStatus'], reloaded: boolean): string {
+function penColor(
+  status: ReticleTelemetry['aimPenStatus'],
+  reloaded: boolean,
+  defaultReadyColor = '#4ade80'
+): string {
   if (status === 'pen') return '#4ade80';
   if (status === 'risk') return '#facc15';
   if (status === 'bounce') return '#ef4444';
-  return reloaded ? '#4ade80' : '#f59e0b';
+  return reloaded ? defaultReadyColor : '#f59e0b';
 }
 
 export function App(): React.ReactElement {
   const [config, setConfig] = useState<RuntimeConfig | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [authTab, setAuthTab] = useState<'login' | 'signup' | 'confirm'>('login');
+  const [authTab, setAuthTab] = useState<'login' | 'signup' | 'confirm' | 'totp'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [callsign, setCallsign] = useState('');
@@ -129,7 +143,8 @@ export function App(): React.ReactElement {
   const [busy, setBusy] = useState(false);
 
   // Lobby & Hangar state
-  const [lobbyTab, setLobbyTab] = useState<'garage' | 'leaderboard' | 'analytics'>('garage');
+  const [lobbyTab, setLobbyTab] = useState<'garage' | 'leaderboard' | 'profile' | 'analytics'>('garage');
+  const [playerPrefs, setPlayerPrefs] = useState<PlayerPreferences>(() => loadPlayerPreferences());
   const [previewTeam, setPreviewTeam] = useState<Team>('axis');
   const [previewClass, setPreviewClass] = useState<TankClass>('medium');
   const [wsInfo, setWsInfo] = useState<WsConnectionInfo>({
@@ -148,6 +163,18 @@ export function App(): React.ReactElement {
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminNotice, setAdminNotice] = useState('');
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [presence, setPresence] = useState<PresenceStats>({
+    onlineCount: 0,
+    inLobbyCount: 0,
+    inMatchCount: 0,
+  });
+  const [lobbyChat, setLobbyChat] = useState<ChatMessage[]>([]);
+  const [roomChat, setRoomChat] = useState<ChatMessage[]>([]);
+  const [lobbyChatInput, setLobbyChatInput] = useState('');
+  const [battleChatInput, setBattleChatInput] = useState('');
+  const [battleChatOpen, setBattleChatOpen] = useState(false);
+  const [chatNotice, setChatNotice] = useState('');
+  const [scoreboardOpen, setScoreboardOpen] = useState(false);
   const [newRoomName, setNewRoomName] = useState('Valle de Banderas 2v2');
   const [newRoomMode, setNewRoomMode] = useState<RoomMode>('2v2');
   const [newGameType, setNewGameType] = useState<GameType>('capture');
@@ -239,6 +266,9 @@ export function App(): React.ReactElement {
   const soundRef = useRef<SoundEngine | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const gunReticleRef = useRef<HTMLDivElement | null>(null);
+  const battleChatInputRef = useRef<HTMLInputElement | null>(null);
+  const lobbyChatListRef = useRef<HTMLDivElement | null>(null);
+  const roomChatListRef = useRef<HTMLDivElement | null>(null);
   const lastHudUpdateRef = useRef(0);
   const playerIdRef = useRef('');
   const activeRoomRef = useRef(activeRoom);
@@ -264,6 +294,37 @@ export function App(): React.ReactElement {
   useEffect(() => {
     sceneRef.current?.setBalanceConfig(balanceConfig);
   }, [balanceConfig]);
+
+  useEffect(() => {
+    savePlayerPreferences(playerPrefs);
+    const adminAllowed =
+      isAdmin ||
+      (session?.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      Boolean(session && balanceConfig.adminEmails.includes(session.email.trim().toLowerCase()));
+    sceneRef.current?.setPreferences(adminAllowed ? playerPrefs : DEFAULT_PLAYER_PREFS);
+  }, [playerPrefs, isAdmin, session, balanceConfig.adminEmails]);
+
+  const toggleFullscreen = useCallback((): void => {
+    const orient = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+      unlock?: () => void;
+    };
+    if (!document.fullscreenElement) {
+      const req = document.documentElement.requestFullscreen?.();
+      if (req) {
+        void req
+          .then(() => {
+            if (isTouchDevice || isCompact) {
+              void orient?.lock?.('landscape').catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+    } else {
+      orient?.unlock?.();
+      void document.exitFullscreen?.().catch(() => {});
+    }
+  }, [isTouchDevice, isCompact]);
 
   useEffect(() => {
     void (async () => {
@@ -320,9 +381,52 @@ export function App(): React.ReactElement {
     wsRef.current?.send({ type: 'select_class', tankClass });
   };
 
+  const sendChatMessage = (channel: 'lobby' | 'room', rawText: string): void => {
+    const clean = rawText.trim();
+    if (!clean) return;
+    wsRef.current?.send({ type: 'chat_send', channel, text: clean.slice(0, 160) });
+  };
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
+    if (lobbyChatListRef.current) {
+      lobbyChatListRef.current.scrollTop = lobbyChatListRef.current.scrollHeight;
+    }
+  }, [lobbyChat]);
+
+  useEffect(() => {
+    if (roomChatListRef.current) {
+      roomChatListRef.current.scrollTop = roomChatListRef.current.scrollHeight;
+    }
+  }, [roomChat]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
       if (!activeRoom) return;
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+      const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
+
+      if (e.code === 'Tab' && !typing) {
+        e.preventDefault();
+        setScoreboardOpen(true);
+        return;
+      }
+
+      if (e.code === 'Enter' && !typing && !matchSummary && !adminOpen) {
+        e.preventDefault();
+        setBattleChatOpen(true);
+        window.setTimeout(() => battleChatInputRef.current?.focus(), 20);
+        return;
+      }
+
+      if (e.code === 'Escape' && battleChatOpen) {
+        e.preventDefault();
+        setBattleChatOpen(false);
+        battleChatInputRef.current?.blur();
+        return;
+      }
+
+      if (typing) return;
+
       if (e.code === 'KeyM') {
         const next = !soundRef.current!.isMuted();
         soundRef.current!.setMuted(next);
@@ -336,15 +440,28 @@ export function App(): React.ReactElement {
         if (e.code === 'Digit4') selectTankClass('td');
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activeRoom, hud.status, hud.alive]);
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (e.code === 'Tab') {
+        setScoreboardOpen(false);
+      }
+    };
+    const onBlur = (): void => setScoreboardOpen(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [activeRoom, hud.status, hud.alive, battleChatOpen, matchSummary, adminOpen]);
 
   useEffect(() => {
     if (!activeRoom || !sceneRef.current) return;
-    const playableNow = hud.status === 'playing' && hud.alive && !matchSummary && !adminOpen;
+    const playableNow =
+      hud.status === 'playing' && hud.alive && !matchSummary && !adminOpen && !battleChatOpen;
     sceneRef.current.setInteractiveMode(playableNow);
-  }, [activeRoom, hud.status, hud.alive, matchSummary, adminOpen]);
+  }, [activeRoom, hud.status, hud.alive, matchSummary, adminOpen, battleChatOpen]);
 
   const pushCombatFeed = (text: string, color: string): void => {
     const now = performance.now();
@@ -380,6 +497,8 @@ export function App(): React.ReactElement {
             setIsAdmin(msg.isAdmin);
             setBalanceConfig(msg.balanceConfig);
             setRooms(msg.rooms);
+            if (msg.presence) setPresence(msg.presence);
+            if (Array.isArray(msg.lobbyChat)) setLobbyChat(msg.lobbyChat);
             // If socket auto-reconnected mid-match, smoothly rejoin the active room if it still exists!
             if (activeRoomRef.current) {
               const stillExists = msg.rooms.some((r) => r.roomId === activeRoomRef.current?.roomId);
@@ -404,11 +523,26 @@ export function App(): React.ReactElement {
             break;
           case 'rooms_list':
             setRooms(msg.rooms);
+            if (msg.presence) setPresence(msg.presence);
+            break;
+          case 'presence':
+            setPresence(msg.presence);
+            break;
+          case 'chat_message':
+            if (msg.message.channel === 'room') {
+              setRoomChat((prev) => [...prev.slice(-49), msg.message]);
+            } else {
+              setLobbyChat((prev) => [...prev.slice(-49), msg.message]);
+            }
             break;
           case 'room_joined':
             setWsError('');
+            setChatNotice('');
             setMatchSummary(null);
             setCombatFeed([]);
+            setBattleChatOpen(false);
+            setScoreboardOpen(false);
+            setRoomChat(Array.isArray(msg.roomChat) ? msg.roomChat : []);
             setActiveRoom({
               roomId: msg.roomId,
               roomName: msg.roomName,
@@ -515,6 +649,10 @@ export function App(): React.ReactElement {
           }
           case 'error':
             setWsError(msg.message);
+            if (/anti-spam|mensajes|chat|repitas/i.test(msg.message)) {
+              setChatNotice(msg.message);
+              window.setTimeout(() => setChatNotice(''), 4000);
+            }
             break;
         }
       },
@@ -559,6 +697,11 @@ export function App(): React.ReactElement {
       },
       (lost) => setWebglLost(lost)
     );
+    const adminScene =
+      isAdmin ||
+      session?.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
+      Boolean(session && balanceConfig.adminEmails.includes(session.email.trim().toLowerCase()));
+    scene.setPreferences(adminScene ? playerPrefs : DEFAULT_PLAYER_PREFS);
     sceneRef.current = scene;
     return () => {
       setWebglLost(false);
@@ -584,11 +727,27 @@ export function App(): React.ReactElement {
         }
       } else if (authTab === 'confirm') {
         await confirmSignUpCode(config, email, confirmCode);
-        const logged = await signInEmail(config, email, password, callsign);
+        const res = await signInEmail(config, email, password, callsign);
+        if (res.needsTotp) {
+          setAuthMsg('Ingresá el código de 6 dígitos de tu app 2FA.');
+          setConfirmCode('');
+          setAuthTab('totp');
+        } else if (res.session) {
+          setSession(res.session);
+        }
+      } else if (authTab === 'totp') {
+        const logged = await completeTotpSignIn(confirmCode);
+        setConfirmCode('');
         setSession(logged);
       } else {
-        const logged = await signInEmail(config, email, password, callsign);
-        setSession(logged);
+        const res = await signInEmail(config, email, password, callsign);
+        if (res.needsTotp) {
+          setAuthMsg('Tu cuenta tiene 2FA activo. Ingresá el código de 6 dígitos de tu Authenticator.');
+          setConfirmCode('');
+          setAuthTab('totp');
+        } else if (res.session) {
+          setSession(res.session);
+        }
       }
     } catch (err) {
       setAuthError((err as Error).message || 'Error de autenticación');
@@ -671,38 +830,6 @@ export function App(): React.ReactElement {
                 <span>Vel: <strong>{Math.round(spec.forwardSpeed * 4.2)} km/h</strong></span>
                 <span>Rec: <strong>{spec.reloadSeconds}s</strong></span>
               </div>
-              {spec.hasRockets && (
-                <div
-                  style={{
-                    marginTop: 6,
-                    fontSize: 11,
-                    color: '#fb923c',
-                    fontWeight: 700,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 5,
-                  }}
-                >
-                  <IconRocket size={13} color="#fb923c" />
-                  Salva de {getEffectiveRocketSpec(balanceConfig).count} Cohetes [Tecla F]
-                </div>
-              )}
-              {!spec.hasTurret && (
-                <div
-                  style={{
-                    marginTop: 6,
-                    fontSize: 11,
-                    color: '#38bdf8',
-                    fontWeight: 700,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 5,
-                  }}
-                >
-                  <IconCrosshair size={13} color="#38bdf8" />
-                  Sin torreta · Proyectil alta velocidad
-                </div>
-              )}
             </button>
           );
         })}
@@ -737,7 +864,7 @@ export function App(): React.ReactElement {
             />
             <div style={styles.authHeroFade} />
             <div style={styles.authHeroBadges}>
-              <span style={styles.brandBadge}>COMBATE BLINDADO 3D</span>
+              <span />
               <span style={styles.regionPill}>AWS US-EAST-2</span>
             </div>
           </div>
@@ -787,7 +914,7 @@ export function App(): React.ReactElement {
                   style={styles.input}
                 />
               )}
-              {authTab !== 'confirm' && (
+              {authTab !== 'confirm' && authTab !== 'totp' && (
                 <input
                   type="password"
                   required={isCognito}
@@ -801,11 +928,15 @@ export function App(): React.ReactElement {
                   style={styles.input}
                 />
               )}
-              {authTab === 'confirm' && (
+              {(authTab === 'confirm' || authTab === 'totp') && (
                 <input
                   type="text"
                   required
-                  placeholder="Código de verificación de 6 dígitos"
+                  placeholder={
+                    authTab === 'totp'
+                      ? 'Código 2FA de 6 dígitos (Authenticator)'
+                      : 'Código de verificación de 6 dígitos'
+                  }
                   value={confirmCode}
                   onChange={(e) => setConfirmCode(e.target.value)}
                   style={styles.input}
@@ -820,7 +951,9 @@ export function App(): React.ReactElement {
                     ? 'REGISTRAR COMANDANTE'
                     : authTab === 'confirm'
                       ? 'CONFIRMAR Y ENTRAR'
-                      : 'ENTRAR AL GARAJE'}
+                      : authTab === 'totp'
+                        ? 'VERIFICAR 2FA Y ENTRAR'
+                        : 'ENTRAR AL GARAJE'}
               </button>
             </form>
 
@@ -863,7 +996,15 @@ export function App(): React.ReactElement {
       hud.modules.gun !== 'ok' ||
       hud.modules.turret !== 'ok';
     const isPlaying = hud.status === 'playing';
-    const reticleColor = penColor(reticle.aimPenStatus, hud.reload <= 0);
+    const effectiveAdmin =
+      isAdmin ||
+      session.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
+      balanceConfig.adminEmails.includes(session.email.trim().toLowerCase());
+    const reticleColor = penColor(
+      reticle.aimPenStatus,
+      hud.reload <= 0,
+      effectiveAdmin ? RETICLE_THEMES[playerPrefs.reticleTheme].color : '#4ade80'
+    );
     const ringCircumference = 2 * Math.PI * 20;
 
     // Build high-visibility tactical alert for broken modules!
@@ -895,18 +1036,7 @@ export function App(): React.ReactElement {
 
     const mobileHud = isTouchDevice || isCompact;
     const showMobileControls = touchControlsOverride ?? (isTouchDevice || isCompact);
-    const effectiveAdmin =
-      isAdmin ||
-      session.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
-      balanceConfig.adminEmails.includes(session.email.trim().toLowerCase());
     const immobilized = hud.modules.tracks === 'broken' || hud.modules.engine === 'broken';
-    const toggleFullscreen = (): void => {
-      if (!document.fullscreenElement) {
-        void document.documentElement.requestFullscreen?.().catch(() => {});
-      } else {
-        void document.exitFullscreen?.().catch(() => {});
-      }
-    };
 
     return (
       <div
@@ -1014,11 +1144,11 @@ export function App(): React.ReactElement {
           </>
         )}
 
-        {isPlaying && hud.alive && !reticle.pointerLocked && !matchSummary && !mobileHud && (
+        {isPlaying && hud.alive && !reticle.pointerLocked && !matchSummary && !mobileHud && !battleChatOpen && (
           <div style={styles.lockHint}>
-            🖱️ Hacé <strong>click en el campo</strong> para apuntar ·{' '}
-            <strong>Shift / Rueda</strong>: Óptica Sniper · <strong>R</strong>: Reparar ·{' '}
-            <strong>ESC</strong>: liberar mouse
+            Hacé <strong>click en el campo</strong> para apuntar ·{' '}
+            <strong>Shift</strong>: Sniper · <strong>R</strong>: Reparar · <strong>TAB</strong>: Stats ·{' '}
+            <strong>Enter</strong>: Chat · <strong>ESC</strong>: liberar mouse
           </div>
         )}
 
@@ -1107,30 +1237,69 @@ export function App(): React.ReactElement {
             </div>
           )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: mobileHud ? 5 : 10, fontSize: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: mobileHud ? 5 : 8, fontSize: 12 }}>
             {!mobileHud && <span style={{ color: '#fb923c', fontWeight: 700 }}>DMG {hud.damageDealt}</span>}
             {!mobileHud && <span style={{ color: '#7dd3fc', fontWeight: 700 }}>BLQ {hud.damageBlocked}</span>}
-            <span style={{ color: '#94a3b8', fontSize: mobileHud ? 10 : 12 }}>{pingMs}ms</span>
-            {mobileHud && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setTouchControlsOverride(!showMobileControls)}
-                  style={{
-                    ...styles.smallBtn,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    borderColor: showMobileControls ? '#38bdf8' : '#475569',
-                  }}
-                  title="Activar/ocultar controles táctiles"
-                >
-                  <IconPhone size={14} color={showMobileControls ? '#38bdf8' : '#cbd5e1'} />
-                </button>
-                <button type="button" onClick={toggleFullscreen} style={styles.smallBtn} title="Pantalla completa">
-                  ⛶
-                </button>
-              </>
+            {!mobileHud && (
+              <span style={{ color: '#cbd5e1', fontSize: 11 }} title="Jugadores conectados en la sala / total online">
+                Sala: <strong>{hud.tanks.filter((t) => !t.isBot).length}</strong> · Online: <strong>{presence.onlineCount}</strong>
+              </span>
             )}
+            <span style={{ color: '#94a3b8', fontSize: mobileHud ? 10 : 12 }}>{pingMs}ms</span>
+            <button
+              type="button"
+              onClick={() => setScoreboardOpen((v) => !v)}
+              style={{
+                ...styles.smallBtn,
+                borderColor: scoreboardOpen ? '#f59e0b' : '#475569',
+                color: scoreboardOpen ? '#fef08a' : '#e2e8f0',
+                fontWeight: 700,
+              }}
+              title="Ver tabla de jugadores y estadísticas (mantener TAB)"
+            >
+              TAB
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBattleChatOpen((v) => {
+                  const next = !v;
+                  if (next) window.setTimeout(() => battleChatInputRef.current?.focus(), 20);
+                  return next;
+                });
+              }}
+              style={{
+                ...styles.smallBtn,
+                borderColor: battleChatOpen ? '#38bdf8' : '#475569',
+                color: battleChatOpen ? '#bae6fd' : '#e2e8f0',
+              }}
+              title="Abrir chat de partida (Enter)"
+            >
+              Chat
+            </button>
+            {mobileHud && (
+              <button
+                type="button"
+                onClick={() => setTouchControlsOverride(!showMobileControls)}
+                style={{
+                  ...styles.smallBtn,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  borderColor: showMobileControls ? '#38bdf8' : '#475569',
+                }}
+                title="Activar/ocultar controles táctiles"
+              >
+                <IconPhone size={14} color={showMobileControls ? '#38bdf8' : '#cbd5e1'} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              style={styles.smallBtn}
+              title={mobileHud ? 'Pantalla completa + girar horizontal' : 'Pantalla completa'}
+            >
+              ⛶
+            </button>
             {effectiveAdmin && (
               <button
                 type="button"
@@ -1519,6 +1688,201 @@ export function App(): React.ReactElement {
           />
         )}
 
+        {/* In-Battle Tactical Chat (Press [Enter] to type, [Esc] to close) */}
+        <div
+          style={{
+            position: 'absolute',
+            left: mobileHud ? 6 : 14,
+            bottom: mobileHud ? 'auto' : 196,
+            top: mobileHud ? 136 : 'auto',
+            width: mobileHud ? 225 : 340,
+            zIndex: 55,
+            pointerEvents: battleChatOpen ? 'auto' : 'none',
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {(roomChat.length > 0 || battleChatOpen) && (
+            <div
+              ref={roomChatListRef}
+              style={{
+                maxHeight: mobileHud ? 95 : 138,
+                overflowY: battleChatOpen ? 'auto' : 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                padding: battleChatOpen ? '7px 9px' : '4px 7px',
+                borderRadius: 8,
+                background: battleChatOpen ? 'rgba(9, 14, 24, 0.88)' : 'rgba(9, 14, 24, 0.42)',
+                border: battleChatOpen ? '1px solid #38bdf8' : '1px solid rgba(51, 65, 85, 0.4)',
+                fontSize: 11,
+                color: '#e2e8f0',
+              }}
+            >
+              {(battleChatOpen ? roomChat.slice(-20) : roomChat.slice(-4)).map((m) => (
+                <div key={m.id} style={{ lineHeight: 1.35, wordBreak: 'break-word' }}>
+                  <strong style={{ color: m.team ? teamColor(m.team) : '#f8fafc' }}>
+                    {m.senderName}:
+                  </strong>{' '}
+                  <span>{m.text}</span>
+                </div>
+              ))}
+              {battleChatOpen && roomChat.length === 0 && (
+                <div style={{ color: '#94a3b8', fontSize: 11 }}>
+                  Chat de partida · Enter para enviar, Esc para cerrar
+                </div>
+              )}
+            </div>
+          )}
+          {chatNotice && battleChatOpen && (
+            <div style={{ fontSize: 10, color: '#fca5a5', marginTop: 3, background: 'rgba(127,29,29,0.85)', padding: '3px 7px', borderRadius: 5 }}>
+              {chatNotice}
+            </div>
+          )}
+          {battleChatOpen && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendChatMessage('room', battleChatInput);
+                setBattleChatInput('');
+                setBattleChatOpen(false);
+                battleChatInputRef.current?.blur();
+              }}
+              style={{ display: 'flex', gap: 5, marginTop: 5 }}
+            >
+              <input
+                ref={battleChatInputRef}
+                type="text"
+                maxLength={160}
+                value={battleChatInput}
+                onChange={(e) => setBattleChatInput(e.target.value)}
+                placeholder="Escribí un mensaje (Enter)..."
+                style={{ ...styles.input, flex: 1, padding: '6px 9px', fontSize: 12 }}
+              />
+              <button type="submit" style={{ ...styles.joinBtn, padding: '6px 10px' }}>
+                Enviar
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Hold-TAB Live Match Scoreboard */}
+        {scoreboardOpen && !matchSummary && (
+          <div
+            style={styles.scoreboardOverlay}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 20, letterSpacing: 0.8 }}>
+                  TABLA DE BATALLA · {mapDef.name.toUpperCase()}
+                </h2>
+                <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                  Jugadores humanos en sala: <strong>{hud.tanks.filter((t) => !t.isBot).length}</strong> · En línea global: <strong>{presence.onlineCount}</strong> ({presence.inLobbyCount} lobby / {presence.inMatchCount} en partida)
+                </div>
+              </div>
+              <button type="button" onClick={() => setScoreboardOpen(false)} style={styles.smallBtn}>
+                Cerrar [TAB]
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: isCompact ? '1fr' : '1fr 1fr', gap: 12 }}>
+              {(['allies', 'axis'] as const).map((side) => {
+                const roster = hud.tanks
+                  .filter((t) => t.team === side)
+                  .slice()
+                  .sort((a, b) => b.damageDealt - a.damageDealt || b.kills - a.kills);
+                return (
+                  <div
+                    key={side}
+                    style={{
+                      background: 'rgba(15, 23, 42, 0.9)',
+                      border: `1px solid ${side === 'allies' ? '#4d7c0f' : '#991b1b'}`,
+                      borderRadius: 10,
+                      padding: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        paddingBottom: 6,
+                        marginBottom: 6,
+                        borderBottom: '1px solid #1e293b',
+                      }}
+                    >
+                      <strong style={{ color: teamColor(side), fontSize: 14, letterSpacing: 0.8 }}>
+                        {teamLabel(side)} ({roster.length})
+                      </strong>
+                      <span style={{ fontWeight: 800, color: '#f8fafc', fontSize: 13 }}>
+                        {side === 'allies' ? hud.alliesScore : hud.axisScore} pts
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {roster.map((t) => {
+                        const sp = TANK_CLASSES[t.tankClass];
+                        const unit = t.team === 'axis' ? sp.axisName : sp.alliesName;
+                        const isMe = t.id === playerId;
+                        return (
+                          <div
+                            key={t.id}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'minmax(0, 1.5fr) 0.9fr 0.65fr 0.7fr 0.65fr',
+                              gap: 6,
+                              alignItems: 'center',
+                              fontSize: 11,
+                              padding: '5px 7px',
+                              borderRadius: 6,
+                              background: isMe ? 'rgba(245, 158, 11, 0.16)' : 'rgba(2, 6, 23, 0.55)',
+                              border: isMe ? '1px solid rgba(245, 158, 11, 0.5)' : '1px solid transparent',
+                              opacity: t.alive ? 1 : 0.62,
+                            }}
+                          >
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <strong style={{ color: isMe ? '#fde047' : '#f8fafc' }}>{t.name}</strong>
+                              {!t.alive && <span style={{ color: '#f87171', marginLeft: 4 }}>✕</span>}
+                            </div>
+                            <span style={{ color: '#94a3b8' }}>{unit}</span>
+                            <span style={{ textAlign: 'right', color: '#e2e8f0' }}>
+                              {t.kills}/{t.deaths}
+                            </span>
+                            <span style={{ textAlign: 'right', color: '#fb923c', fontWeight: 700 }}>
+                              {t.damageDealt}
+                            </span>
+                            <span style={{ textAlign: 'right', color: '#7dd3fc' }}>
+                              {t.damageBlocked}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'minmax(0, 1.5fr) 0.9fr 0.65fr 0.7fr 0.65fr',
+                          gap: 6,
+                          fontSize: 9,
+                          color: '#64748b',
+                          padding: '2px 7px 0',
+                          textTransform: 'uppercase',
+                        }}
+                      >
+                        <span>Comandante</span>
+                        <span>Tanque</span>
+                        <span style={{ textAlign: 'right' }}>K/D</span>
+                        <span style={{ textAlign: 'right' }}>DMG</span>
+                        <span style={{ textAlign: 'right' }}>BLQ</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Waiting / Countdown / Respawn Class Selector */}
         {hud.status === 'waiting' &&
           !matchSummary &&
@@ -1556,11 +1920,32 @@ export function App(): React.ReactElement {
             onClick={(e) => e.stopPropagation()}
           >
             <div style={styles.brandBadge}>REPORTE DE BATALLA</div>
-            <h2 style={{ margin: '8px 0 4px', fontSize: 26 }}>
+            <h2
+              style={{
+                margin: '8px 0 4px',
+                fontSize: 30,
+                letterSpacing: 1.2,
+                color:
+                  matchSummary.winner === 'draw'
+                    ? '#facc15'
+                    : matchSummary.winner === activeRoom.team
+                      ? '#4ade80'
+                      : '#f87171',
+              }}
+            >
               {matchSummary.winner === 'draw'
-                ? 'EMPATE TÁCTICO'
-                : `VICTORIA ${teamLabel(matchSummary.winner)}`}
+                ? 'EMPATE'
+                : matchSummary.winner === activeRoom.team
+                  ? '¡VICTORIA!'
+                  : 'DERROTA'}
             </h2>
+            <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4 }}>
+              {matchSummary.winner === 'draw'
+                ? 'Igualdad al cierre de la batalla'
+                : matchSummary.winner === activeRoom.team
+                  ? `Ganaste luchando para ${teamLabel(activeRoom.team)}`
+                  : `Perdiste la batalla · Tu bando: ${teamLabel(activeRoom.team)}`}
+            </div>
             <p style={{ fontSize: 18, fontWeight: 800, margin: '4px 0 14px' }}>
               <span style={{ color: '#a3e635' }}>Aliados {matchSummary.alliesScore}</span>
               {' — '}
@@ -1676,7 +2061,6 @@ export function App(): React.ReactElement {
                   alt="ProtoBlitz"
                   style={{ height: 28, width: 'auto', display: 'block' }}
                 />
-                <span style={styles.brandBadge}>COMBATE BLINDADO 3D</span>
               </div>
               <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span>
@@ -1689,8 +2073,16 @@ export function App(): React.ReactElement {
                 )}
                 <span>·</span>
                 <span style={{ color: wsConnected ? '#4ade80' : '#f87171', fontWeight: 700 }}>
-                  {wsConnected ? `● Servidor Online (${pingMs} ms)` : '○ Conectando...'}
+                  {wsConnected ? `● Online (${pingMs} ms)` : '○ Conectando...'}
                 </span>
+                {wsConnected && (
+                  <>
+                    <span>·</span>
+                    <span style={{ color: '#cbd5e1' }}>
+                      Conectados: <strong style={{ color: '#38bdf8' }}>{presence.onlineCount}</strong> ({presence.inLobbyCount} en lobby · {presence.inMatchCount} en partida)
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -1756,6 +2148,34 @@ export function App(): React.ReactElement {
                 <IconSettings size={15} /> Balance Admin
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setLobbyTab('profile');
+                void fetchLeaderboard();
+              }}
+              style={{
+                ...(lobbyTab === 'profile' ? styles.navActive : styles.navBtn),
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <IconShield size={15} /> Mi Perfil
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              style={{
+                ...styles.navBtn,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+              title={isTouchDevice ? 'Pantalla completa (horizontal automático)' : 'Pantalla completa'}
+            >
+              ⛶ {!isCompact && 'Pantalla Completa'}
+            </button>
             <button type="button" onClick={handleLogout} style={styles.navBtn}>
               Salir
             </button>
@@ -1831,7 +2251,11 @@ export function App(): React.ReactElement {
                   </div>
                 </div>
 
-                <TankGaragePreview tankClass={previewClass} team={previewTeam} />
+                <TankGaragePreview
+                  tankClass={previewClass}
+                  team={previewTeam}
+                  camo={effectiveAdminLobby ? playerPrefs.tankCamo : 'standard'}
+                />
 
                 <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 10, marginBottom: 10 }}>
                   {previewSpec.role}
@@ -2163,6 +2587,74 @@ export function App(): React.ReactElement {
                   </div>
                 )}
               </div>
+
+              {/* Lobby Chat Box (Anti-Spam Protected!) */}
+              <div style={styles.section}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <h3 style={{ margin: 0, fontSize: 14, letterSpacing: 0.6 }}>CHAT DEL LOBBY</h3>
+                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                    {presence.inLobbyCount} en lobby
+                  </span>
+                </div>
+                <div
+                  ref={lobbyChatListRef}
+                  style={{
+                    height: 125,
+                    overflowY: 'auto',
+                    background: '#090f1c',
+                    border: '1px solid #1e293b',
+                    borderRadius: 8,
+                    padding: '8px 10px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    marginBottom: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  {lobbyChat.length === 0 ? (
+                    <div style={{ color: '#64748b', fontSize: 11 }}>
+                      Saludá a los comandantes conectados o coordiná una sala...
+                    </div>
+                  ) : (
+                    lobbyChat.map((m) => (
+                      <div key={m.id} style={{ lineHeight: 1.35, wordBreak: 'break-word' }}>
+                        <span style={{ color: '#64748b', fontSize: 10, marginRight: 5 }}>
+                          {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                        <strong style={{ color: m.isAdmin ? '#facc15' : '#38bdf8' }}>
+                          {m.senderName}:
+                        </strong>{' '}
+                        <span style={{ color: '#e2e8f0' }}>{m.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {chatNotice && (
+                  <div style={{ color: '#fca5a5', fontSize: 11, marginBottom: 6 }}>{chatNotice}</div>
+                )}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    sendChatMessage('lobby', lobbyChatInput);
+                    setLobbyChatInput('');
+                  }}
+                  style={{ display: 'flex', gap: 6 }}
+                >
+                  <input
+                    type="text"
+                    maxLength={160}
+                    disabled={!wsConnected}
+                    value={lobbyChatInput}
+                    onChange={(e) => setLobbyChatInput(e.target.value)}
+                    placeholder="Escribí un mensaje al lobby..."
+                    style={{ ...styles.input, flex: 1, padding: '7px 10px', fontSize: 12 }}
+                  />
+                  <button type="submit" disabled={!wsConnected} style={styles.joinBtn}>
+                    Enviar
+                  </button>
+                </form>
+              </div>
             </div>
           </div>
         )}
@@ -2182,7 +2674,29 @@ export function App(): React.ReactElement {
           />
         )}
 
-        {/* TAB 3: AWS TELEMETRY & FINOPS (Admin-only visibility!) */}
+        {/* TAB 3: EMBEDDED USER PROFILE (Stats, Security, Password+2FA, Admin Customization) */}
+        {lobbyTab === 'profile' && config && (
+          <ProfilePanel
+            config={config}
+            session={session}
+            isAdmin={effectiveAdminLobby}
+            stats={
+              leaderboard.find(
+                (r) =>
+                  (r.playerId && r.playerId === playerId) ||
+                  r.callsign.toLowerCase() === session.callsign.toLowerCase()
+              ) ?? null
+            }
+            prefs={playerPrefs}
+            onSessionUpdate={(updated) => {
+              setSession(updated);
+              wsRef.current?.send({ type: 'update_callsign', callsign: updated.callsign });
+            }}
+            onPrefsChange={setPlayerPrefs}
+          />
+        )}
+
+        {/* TAB 4: AWS TELEMETRY & FINOPS (Admin-only visibility!) */}
         {lobbyTab === 'analytics' && effectiveAdminLobby && (
           <div style={styles.section}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
@@ -2732,6 +3246,23 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#cbd5e1',
     borderTop: '1px solid #1e293b',
     paddingTop: 6,
+  },
+  scoreboardOverlay: {
+    position: 'fixed',
+    zIndex: 68,
+    top: '50%',
+    left: '50%',
+    transform: 'translate(-50%, -50%)',
+    background: 'rgba(9, 14, 24, 0.94)',
+    border: '1px solid #475569',
+    borderRadius: 14,
+    padding: 18,
+    color: '#f8fafc',
+    fontFamily: "'Inter', system-ui, sans-serif",
+    width: 'min(95vw, 880px)',
+    maxHeight: '84dvh',
+    overflowY: 'auto',
+    boxShadow: '0 25px 70px rgba(0,0,0,0.8)',
   },
   overlayCenter: {
     position: 'fixed',

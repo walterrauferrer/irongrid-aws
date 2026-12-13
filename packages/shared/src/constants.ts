@@ -34,10 +34,19 @@ export interface FlagDefinition {
   readonly radius: number;
 }
 
+export type MapBiome =
+  | 'industrial'
+  | 'desert'
+  | 'autumn_village'
+  | 'valley'
+  | 'winter'
+  | 'river';
+
 export interface MapDefinition {
   readonly id: MapId;
   readonly name: string;
   readonly subtitle: string;
+  readonly biome: MapBiome;
   readonly gameType: GameType;
   readonly arenaSize: number;
   readonly arenaHalf: number;
@@ -102,7 +111,7 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   light: {
     id: 'light',
     label: 'Ligero',
-    role: 'Exploración y flanqueo · Cañón automático (mantener clic) · Mismo DPM que Cazatanques',
+    role: 'Gran velocidad y cañón automático',
     axisName: 'Kugelblitz',
     alliesName: 'Gyro-Strike',
     maxHp: 260,
@@ -129,7 +138,7 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   medium: {
     id: 'medium',
     label: 'Mediano',
-    role: 'Blindaje inclinado táctico · Salva de cohetes [Tecla F]',
+    role: 'Equilibrado, con salva de cohetes [F]',
     axisName: 'Panzer-Wurf',
     alliesName: 'T64-Calliope',
     maxHp: 420,
@@ -156,7 +165,7 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   heavy: {
     id: 'heavy',
     label: 'Pesado',
-    role: 'Asalto blindado pesado · Aguanta Medianos de frente · Gran pegada, lento',
+    role: 'Gran daño y blindaje, pero lento',
     axisName: 'Koloss',
     alliesName: 'Leviathan',
     maxHp: 680,
@@ -183,7 +192,7 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   td: {
     id: 'td',
     label: 'Cazatanques',
-    role: 'Sin torreta · Blindaje inclinado · Perfora Pesados de frente · Tiro tenso',
+    role: 'Sin torreta, gran potencia de fuego',
     axisName: 'Viper',
     alliesName: 'Molot',
     maxHp: 360,
@@ -282,7 +291,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
   fortress: {
     id: 'fortress',
     name: 'Fortaleza Central',
-    subtitle: 'Ruinas industriales · Cráteres suaves',
+    subtitle: 'Complejo industrial · Concreto y búnkeres',
+    biome: 'industrial',
     gameType: 'elimination',
     arenaSize: 140,
     arenaHalf: 70,
@@ -314,7 +324,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
   iron_ridge: {
     id: 'iron_ridge',
     name: 'Cresta de Hierro',
-    subtitle: 'Colina oeste elevada · Desfiladero asimétrico',
+    subtitle: 'Desierto rocoso · Dunas y desfiladero',
+    biome: 'desert',
     gameType: 'elimination',
     arenaSize: 150,
     arenaHalf: 75,
@@ -346,7 +357,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
   sunken_town: {
     id: 'sunken_town',
     name: 'Pueblo Hundido',
-    subtitle: 'Aldea en hondonada · Lomas de francotirador',
+    subtitle: 'Aldea otoñal en ruinas · Plaza adoquinada',
+    biome: 'autumn_village',
     gameType: 'elimination',
     arenaSize: 150,
     arenaHalf: 75,
@@ -381,7 +393,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
   flag_valley: {
     id: 'flag_valley',
     name: 'Valle de Banderas',
-    subtitle: '3 sectores tácticos · Pasos amplios para Pesados',
+    subtitle: 'Pradera europea · 3 sectores amplios',
+    biome: 'valley',
     gameType: 'capture',
     arenaSize: 160,
     arenaHalf: 80,
@@ -428,7 +441,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
   hill_73: {
     id: 'hill_73',
     name: 'Colina 73',
-    subtitle: 'Bandera B en la cima (+3.4m) · Cantera hundida en A',
+    subtitle: 'Frente invernal nevado · Cima B (+3.4m)',
+    biome: 'winter',
     gameType: 'capture',
     arenaSize: 164,
     arenaHalf: 82,
@@ -463,7 +477,8 @@ export const MAPS: Record<MapId, MapDefinition> = {
   river_crossing: {
     id: 'river_crossing',
     name: 'Paso del Río',
-    subtitle: 'Cauce hundido diagonal · Molinos en ruinas',
+    subtitle: 'Cruce fluvial con puentes y orillas altas',
+    biome: 'river',
     gameType: 'capture',
     arenaSize: 164,
     arenaHalf: 82,
@@ -518,7 +533,7 @@ export const TANK_HEIGHT = 2.45;
 export const TANK_HULL_HEIGHT = 1.25;
 export const TANK_TRACKS_HEIGHT = 0.72;
 export const TANK_MUZZLE_HEIGHT = 1.78;
-export const BARREL_MIN_PITCH = -0.14;
+export const BARREL_MIN_PITCH = -0.20;
 export const BARREL_MAX_PITCH = 0.38;
 export const BARREL_PITCH_SPEED = 1.65;
 

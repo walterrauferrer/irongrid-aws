@@ -4,6 +4,7 @@ import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import type {
+  ChatMessage,
   ClientMessage,
   LeaderboardClassFilter,
   LeaderboardModeFilter,
@@ -194,10 +195,44 @@ interface SessionContext {
   rateWindowStart: number;
   rateMsgCount: number;
   rateStrikes: number;
+  chatLastSentAt: number;
+  chatBurstTimestamps: number[];
+  chatMutedUntil: number;
+  chatLastText: string;
 }
 
 const activeSessions = new Map<WebSocket, SessionContext>();
 const socketByPlayerId = new Map<string, WebSocket>();
+const lobbyChatHistory: ChatMessage[] = [];
+
+const CHAT_MAX_LEN = 160;
+const CHAT_MIN_INTERVAL_MS = 1_500;
+const CHAT_BURST_WINDOW_MS = 10_000;
+const CHAT_BURST_MAX = 4;
+const CHAT_MUTE_DURATION_MS = 8_000;
+
+function sanitizeChatText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CHAT_MAX_LEN);
+}
+
+function broadcastLobbyChat(message: ChatMessage): void {
+  lobbyChatHistory.push(message);
+  if (lobbyChatHistory.length > 40) {
+    lobbyChatHistory.shift();
+  }
+  const payload = JSON.stringify({ type: 'chat_message', message } satisfies ServerMessage);
+  for (const [clientWs, clientCtx] of activeSessions.entries()) {
+    // Only push lobby chat to users currently in the lobby (keeps battle chat focused!)
+    if (!roomManager.getPlayerRoom(clientCtx.playerId) && clientWs.readyState === clientWs.OPEN) {
+      clientWs.send(payload);
+    }
+  }
+}
 
 function broadcastBalanceUpdate(notice?: string): void {
   const cfg = getBalanceConfig();
@@ -225,6 +260,10 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
     rateWindowStart: Date.now(),
     rateMsgCount: 0,
     rateStrikes: 0,
+    chatLastSentAt: 0,
+    chatBurstTimestamps: [],
+    chatMutedUntil: 0,
+    chatLastText: '',
   };
   activeSessions.set(ws, ctx);
   socketByPlayerId.set(ctx.playerId, ws);
@@ -246,6 +285,8 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
     isAdmin: adminFlag,
     balanceConfig: getBalanceConfig(),
     rooms: roomManager.listRooms(),
+    presence: roomManager.getPresence(),
+    lobbyChat: [...lobbyChatHistory],
   });
 
   ws.on('message', (raw) => {
@@ -286,7 +327,11 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
         break;
 
       case 'list_rooms':
-        send(ws, { type: 'rooms_list', rooms: roomManager.listRooms() });
+        send(ws, {
+          type: 'rooms_list',
+          rooms: roomManager.listRooms(),
+          presence: roomManager.getPresence(),
+        });
         break;
 
       case 'create_room': {
@@ -316,6 +361,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           gameType: created.room.gameType,
           mapId: created.room.mapId,
           maxPerTeam: created.room.maxPerTeam,
+          roomChat: created.room.getChatHistory(),
         });
         break;
       }
@@ -344,6 +390,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           gameType: joined.room.gameType,
           mapId: joined.room.mapId,
           maxPerTeam: joined.room.maxPerTeam,
+          roomChat: joined.room.getChatHistory(),
         });
         break;
       }
@@ -360,10 +407,80 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
         roomManager.leaveCurrentRoom(ctx.playerId);
         break;
 
+      case 'update_callsign': {
+        const cleanName = String(msg.callsign || '')
+          .replace(/[\u0000-\u001f\u007f]/g, '')
+          .trim()
+          .slice(0, 20);
+        if (cleanName.length >= 2) {
+          ctx.callsign = cleanName;
+        }
+        break;
+      }
+
       case 'input': {
         const room = roomManager.getPlayerRoom(ctx.playerId);
         if (room) {
           room.setInput(ctx.playerId, msg.input);
+        }
+        break;
+      }
+
+      case 'chat_send': {
+        const cleanText = sanitizeChatText(msg.text);
+        if (!cleanText) return;
+
+        // Server-side anti-spam guard (mute, min cooldown, sliding 10s burst cap, duplicate filter)
+        if (now < ctx.chatMutedUntil) {
+          const waitSec = Math.ceil((ctx.chatMutedUntil - now) / 1000);
+          send(ws, { type: 'error', message: `Anti-spam activo: esperá ${waitSec}s antes de escribir.` });
+          return;
+        }
+        if (now - ctx.chatLastSentAt < CHAT_MIN_INTERVAL_MS) {
+          send(ws, { type: 'error', message: 'Esperá un instante entre mensajes (anti-spam).' });
+          return;
+        }
+        if (
+          cleanText.toLowerCase() === ctx.chatLastText &&
+          now - ctx.chatLastSentAt < CHAT_BURST_WINDOW_MS
+        ) {
+          send(ws, { type: 'error', message: 'No repitas el mismo mensaje tan seguido.' });
+          return;
+        }
+        ctx.chatBurstTimestamps = ctx.chatBurstTimestamps.filter(
+          (ts) => now - ts < CHAT_BURST_WINDOW_MS
+        );
+        if (ctx.chatBurstTimestamps.length >= CHAT_BURST_MAX) {
+          ctx.chatMutedUntil = now + CHAT_MUTE_DURATION_MS;
+          logEvent('WARN', 'chat_spam_muted', { playerId: ctx.playerId, callsign: ctx.callsign });
+          send(ws, {
+            type: 'error',
+            message: `Demasiados mensajes seguidos: chat silenciado ${CHAT_MUTE_DURATION_MS / 1000}s.`,
+          });
+          return;
+        }
+
+        ctx.chatLastSentAt = now;
+        ctx.chatLastText = cleanText.toLowerCase();
+        ctx.chatBurstTimestamps.push(now);
+
+        const activeRoom = roomManager.getPlayerRoom(ctx.playerId);
+        const channel = msg.channel === 'room' && activeRoom ? 'room' : 'lobby';
+        const chatMsg: ChatMessage = {
+          id: `c-${now}-${crypto.randomBytes(2).toString('hex')}`,
+          channel,
+          senderId: ctx.playerId,
+          senderName: ctx.callsign,
+          team: channel === 'room' && activeRoom ? activeRoom.getPlayerTeam(ctx.playerId) : undefined,
+          isAdmin: isAdminEmail(ctx.email) || undefined,
+          text: cleanText,
+          timestamp: now,
+        };
+
+        if (channel === 'room' && activeRoom) {
+          activeRoom.broadcastChat(chatMsg);
+        } else {
+          broadcastLobbyChat(chatMsg);
         }
         break;
       }

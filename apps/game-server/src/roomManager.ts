@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import { MAPS, type GameType, type MapId, type RoomMode, type RoomSummary, type ServerMessage, type Team } from '@irongrid/shared';
+import {
+  MAPS,
+  type GameType,
+  type MapId,
+  type PresenceStats,
+  type RoomMode,
+  type RoomSummary,
+  type ServerMessage,
+  type Team,
+} from '@irongrid/shared';
 import { GameRoom, type ConnectedPlayer } from './gameRoom.js';
 
 const MAX_ROOMS_PER_NODE = 20;
@@ -19,10 +28,32 @@ export class RoomManager {
 
   public addLobbyListener(ws: WebSocket): void {
     this.lobbyListeners.add(ws);
+    this.broadcastPresence();
   }
 
   public removeLobbyListener(ws: WebSocket): void {
     this.lobbyListeners.delete(ws);
+    this.broadcastPresence();
+  }
+
+  public getPresence(): PresenceStats {
+    let onlineCount = 0;
+    for (const ws of this.lobbyListeners) {
+      if (ws.readyState === ws.OPEN) onlineCount++;
+    }
+    const inMatchCount = this.playerRoom.size;
+    const inLobbyCount = Math.max(0, onlineCount - inMatchCount);
+    return { onlineCount, inLobbyCount, inMatchCount };
+  }
+
+  public broadcastPresence(): void {
+    const msg: ServerMessage = { type: 'presence', presence: this.getPresence() };
+    const payload = JSON.stringify(msg);
+    for (const ws of this.lobbyListeners) {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(payload);
+      }
+    }
   }
 
   public listRooms(): RoomSummary[] {
@@ -176,7 +207,11 @@ export class RoomManager {
   }
 
   private broadcastRooms(): void {
-    const msg: ServerMessage = { type: 'rooms_list', rooms: this.listRooms() };
+    const msg: ServerMessage = {
+      type: 'rooms_list',
+      rooms: this.listRooms(),
+      presence: this.getPresence(),
+    };
     const payload = JSON.stringify(msg);
     for (const ws of this.lobbyListeners) {
       if (ws.readyState === ws.OPEN) {

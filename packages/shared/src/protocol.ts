@@ -182,6 +182,25 @@ export interface LeaderboardRow {
   readonly flagsCaptured: number;
 }
 
+export type ChatChannel = 'lobby' | 'room';
+
+export interface ChatMessage {
+  readonly id: string;
+  readonly channel: ChatChannel;
+  readonly senderId: string;
+  readonly senderName: string;
+  readonly team?: Team;
+  readonly isAdmin?: boolean;
+  readonly text: string;
+  readonly timestamp: number;
+}
+
+export interface PresenceStats {
+  readonly onlineCount: number;
+  readonly inLobbyCount: number;
+  readonly inMatchCount: number;
+}
+
 export type ClientMessage =
   | { type: 'list_rooms' }
   | {
@@ -198,6 +217,8 @@ export type ClientMessage =
   | { type: 'select_class'; tankClass: TankClass }
   | { type: 'leave_room' }
   | { type: 'input'; input: PlayerInput }
+  | { type: 'chat_send'; channel: ChatChannel; text: string }
+  | { type: 'update_callsign'; callsign: string }
   | { type: 'ping'; clientTime: number }
   | { type: 'admin_save_config'; config: GameBalanceConfig }
   | { type: 'admin_reset_config' };
@@ -211,9 +232,13 @@ export type ServerMessage =
       isAdmin: boolean;
       balanceConfig: GameBalanceConfig;
       rooms: RoomSummary[];
+      presence: PresenceStats;
+      lobbyChat: ChatMessage[];
     }
   | { type: 'balance_updated'; balanceConfig: GameBalanceConfig; isAdmin: boolean; notice?: string }
-  | { type: 'rooms_list'; rooms: RoomSummary[] }
+  | { type: 'rooms_list'; rooms: RoomSummary[]; presence: PresenceStats }
+  | { type: 'presence'; presence: PresenceStats }
+  | { type: 'chat_message'; message: ChatMessage }
   | {
       type: 'room_joined';
       roomId: string;
@@ -223,6 +248,7 @@ export type ServerMessage =
       gameType: GameType;
       mapId: MapId;
       maxPerTeam: number;
+      roomChat: ChatMessage[];
     }
   | {
       type: 'state';

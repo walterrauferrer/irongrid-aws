@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MapId, Team } from '@irongrid/shared';
+import { MAPS, type MapBiome, type MapId, type Team } from '@irongrid/shared';
 
 export interface PbrMaterialMaps {
   map: THREE.CanvasTexture;
@@ -33,7 +33,7 @@ function finalizeTex(
  */
 export function createBattlefieldEnvMap(
   renderer: THREE.WebGLRenderer,
-  isValley: boolean
+  biome: MapBiome | boolean
 ): THREE.Texture {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
@@ -43,8 +43,35 @@ export function createBattlefieldEnvMap(
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
+  const resolvedBiome: MapBiome =
+    typeof biome === 'boolean' ? (biome ? 'valley' : 'industrial') : biome;
+
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  if (isValley) {
+  if (resolvedBiome === 'desert') {
+    grad.addColorStop(0.0, '#4674a6');
+    grad.addColorStop(0.32, '#9ec2d4');
+    grad.addColorStop(0.49, '#f6d69d');
+    grad.addColorStop(0.52, '#a37b4b');
+    grad.addColorStop(1.0, '#5a3f22');
+  } else if (resolvedBiome === 'winter') {
+    grad.addColorStop(0.0, '#55708a');
+    grad.addColorStop(0.34, '#a6bccf');
+    grad.addColorStop(0.49, '#e5eff7');
+    grad.addColorStop(0.52, '#b9cad8');
+    grad.addColorStop(1.0, '#4c5c6b');
+  } else if (resolvedBiome === 'autumn_village') {
+    grad.addColorStop(0.0, '#4c5362');
+    grad.addColorStop(0.32, '#8b8378');
+    grad.addColorStop(0.49, '#e0b382');
+    grad.addColorStop(0.52, '#644a34');
+    grad.addColorStop(1.0, '#2c221b');
+  } else if (resolvedBiome === 'river') {
+    grad.addColorStop(0.0, '#456f96');
+    grad.addColorStop(0.32, '#8bb3c9');
+    grad.addColorStop(0.49, '#e6dfc7');
+    grad.addColorStop(0.52, '#4f6246');
+    grad.addColorStop(1.0, '#213029');
+  } else if (resolvedBiome === 'valley') {
     grad.addColorStop(0.0, '#627c96');
     grad.addColorStop(0.32, '#9db1bd');
     grad.addColorStop(0.49, '#e7d7bc');
@@ -265,38 +292,44 @@ export function getBattlefieldGroundPbr(mapId: MapId): PbrMaterialMaps {
   const b = bumpC.getContext('2d')!;
   const r = roughC.getContext('2d')!;
 
-  const isValley = mapId === 'flag_valley' || mapId === 'hill_73' || mapId === 'river_crossing';
+  const biome: MapBiome = MAPS[mapId]?.biome ?? 'valley';
 
-  // Rich earthen olive-mud base (matches European Normandy/village battlefield!)
-  a.fillStyle = isValley ? '#5a523c' : '#4a4742';
+  // Biome-specific base palette (6 genuinely distinct war theaters!)
+  const baseFill: Record<MapBiome, string> = {
+    industrial: '#484643',
+    desert: '#c69e66',
+    autumn_village: '#5b4b38',
+    valley: '#585838',
+    winter: '#cfd9e3',
+    river: '#4f5e3b',
+  };
+  a.fillStyle = baseFill[biome];
   a.fillRect(0, 0, S, S);
   b.fillStyle = '#7e7e7e';
   b.fillRect(0, 0, S, S);
-  r.fillStyle = '#e0e0e0'; // mostly matte dry earth
+  r.fillStyle = biome === 'winter' ? '#b8b8b8' : '#e0e0e0';
   r.fillRect(0, 0, S, S);
 
-  // Organic patches of olive grass, dark churned mud, and gravel
-  for (let i = 0; i < 6500; i++) {
+  // Organic terrain blotches tuned per biome
+  for (let i = 0; i < 6200; i++) {
     const x = Math.random() * S;
     const y = Math.random() * S;
-    const rad = 3 + Math.random() * (isValley ? 22 : 16);
+    const rad = 3 + Math.random() * (biome === 'industrial' ? 15 : 22);
     const pick = Math.random();
-    if (isValley) {
-      a.fillStyle =
-        pick < 0.4
-          ? '#4c5733' // trampled grass
-          : pick < 0.72
-            ? '#6b5a42' // dry dirt
-            : '#3d3325'; // dark mud
+    if (biome === 'desert') {
+      a.fillStyle = pick < 0.42 ? '#d7b37a' : pick < 0.76 ? '#ae814b' : '#8a6236';
+    } else if (biome === 'winter') {
+      a.fillStyle = pick < 0.5 ? '#e4edf5' : pick < 0.78 ? '#b3c2d1' : '#5f5b56';
+    } else if (biome === 'autumn_village') {
+      a.fillStyle = pick < 0.36 ? '#7a5434' : pick < 0.68 ? '#4b4338' : '#8d6436';
+    } else if (biome === 'river') {
+      a.fillStyle = pick < 0.45 ? '#42592f' : pick < 0.75 ? '#5e6b3d' : '#4a4231';
+    } else if (biome === 'valley') {
+      a.fillStyle = pick < 0.42 ? '#4c5b31' : pick < 0.74 ? '#6b5a42' : '#3d3325';
     } else {
-      a.fillStyle =
-        pick < 0.38
-          ? '#5b564e' // dusty rubble stone
-          : pick < 0.72
-            ? '#3f3d39' // charred concrete
-            : '#4a4f38'; // sparse weeds
+      a.fillStyle = pick < 0.38 ? '#5d5850' : pick < 0.72 ? '#3b3936' : '#484d3a';
     }
-    a.globalAlpha = 0.18;
+    a.globalAlpha = biome === 'winter' ? 0.22 : 0.19;
     a.beginPath();
     a.arc(x, y, rad, 0, Math.PI * 2);
     a.fill();
@@ -309,9 +342,10 @@ export function getBattlefieldGroundPbr(mapId: MapId): PbrMaterialMaps {
   }
   a.globalAlpha = b.globalAlpha = 1;
 
-  // Cobblestone / concrete joints for Fortress
-  if (!isValley) {
-    a.strokeStyle = 'rgba(28, 26, 24, 0.38)';
+  // Biome-specific surface patterns: concrete grid (industrial), cobblestones (autumn village),
+  // wind-blown sand ripples (desert), diagonal riverbed silt (river)!
+  if (biome === 'industrial') {
+    a.strokeStyle = 'rgba(28, 26, 24, 0.42)';
     b.strokeStyle = '#383838';
     a.lineWidth = 2;
     b.lineWidth = 3;
@@ -330,11 +364,67 @@ export function getBattlefieldGroundPbr(mapId: MapId): PbrMaterialMaps {
       b.lineTo(S, p);
       b.stroke();
     }
+  } else if (biome === 'autumn_village') {
+    // Central sunken village cobblestone plaza
+    a.fillStyle = 'rgba(84, 78, 72, 0.72)';
+    a.beginPath();
+    a.arc(512, 512, 230, 0, Math.PI * 2);
+    a.fill();
+    a.strokeStyle = 'rgba(34, 30, 26, 0.48)';
+    a.lineWidth = 1.6;
+    for (let py = 290; py <= 734; py += 16) {
+      for (let px = 290; px <= 734; px += 22) {
+        if (Math.hypot(px - 512, py - 512) > 222) continue;
+        const off = ((py / 16) % 2) * 10;
+        a.strokeRect(px + off, py, 20, 14);
+      }
+    }
+  } else if (biome === 'desert') {
+    // Wind-carved desert sand dunes / ripples
+    a.strokeStyle = 'rgba(244, 219, 173, 0.24)';
+    a.lineWidth = 5;
+    for (let y = 18; y < S; y += 26) {
+      a.beginPath();
+      for (let x = 0; x <= S; x += 48) {
+        const wy = y + Math.sin(x * 0.015 + y * 0.03) * 10;
+        if (x === 0) a.moveTo(x, wy);
+        else a.lineTo(x, wy);
+      }
+      a.stroke();
+    }
+  } else if (biome === 'river') {
+    // Sunken diagonal muddy/sandy riverbed running SW -> NE matching river_crossing hills!
+    a.strokeStyle = 'rgba(56, 72, 62, 0.85)';
+    a.lineWidth = 155;
+    a.lineCap = 'round';
+    a.beginPath();
+    a.moveTo(140, 680);
+    a.lineTo(884, 344);
+    a.stroke();
+    r.strokeStyle = '#222222'; // wet glossy riverbed banks
+    r.lineWidth = 175;
+    r.beginPath();
+    r.moveTo(140, 680);
+    r.lineTo(884, 344);
+    r.stroke();
   }
 
-  // Muddy tank-churned roads connecting spawns & objectives
+  // Muddy / snowy / sandy tank-churned roads connecting spawns & objectives
+  const roadColor =
+    biome === 'desert'
+      ? 'rgba(138, 98, 52, 0.55)'
+      : biome === 'winter'
+        ? 'rgba(92, 84, 76, 0.65)'
+        : 'rgba(84, 67, 46, 0.72)';
+  const rutColor =
+    biome === 'desert'
+      ? 'rgba(104, 72, 36, 0.55)'
+      : biome === 'winter'
+        ? 'rgba(54, 48, 44, 0.7)'
+        : 'rgba(46, 36, 25, 0.58)';
+
   const drawMudRoad = (x1: number, y1: number, x2: number, y2: number, w: number): void => {
-    a.strokeStyle = 'rgba(84, 67, 46, 0.72)';
+    a.strokeStyle = roadColor;
     a.lineWidth = w;
     a.lineCap = 'round';
     a.beginPath();
@@ -350,7 +440,7 @@ export function getBattlefieldGroundPbr(mapId: MapId): PbrMaterialMaps {
       const nx = (-dy / len) * off;
       const ny = (dx / len) * off;
 
-      a.strokeStyle = 'rgba(46, 36, 25, 0.58)';
+      a.strokeStyle = rutColor;
       a.lineWidth = 7;
       a.setLineDash([12, 8]);
       a.beginPath();

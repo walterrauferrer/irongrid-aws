@@ -3,16 +3,22 @@ import * as THREE from 'three';
 import type { TankClass, Team } from '@irongrid/shared';
 import { createBattlefieldEnvMap, getConcretePbr } from './game/pbrTextures';
 import { buildWunderwaffeTank } from './game/tankModels';
+import { TANK_CAMOS, type TankCamoId } from './playerPrefs';
 
 interface TankGaragePreviewProps {
   tankClass: TankClass;
   team: Team;
+  camo?: TankCamoId;
 }
 
 /**
  * Live interactive 3D PBR Hangar turntable in the Lobby with PMREM environment reflections.
  */
-export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): React.ReactElement {
+export function TankGaragePreview({
+  tankClass,
+  team,
+  camo = 'standard',
+}: TankGaragePreviewProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const orbitRef = useRef({ yaw: 0.72, dragging: false, lastX: 0 });
 
@@ -91,6 +97,10 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
     scene.add(glowRing);
 
     const rig = buildWunderwaffeTank(tankClass, team, false);
+    const camoTint = TANK_CAMOS[camo]?.tintHex ?? null;
+    if (camoTint !== null) {
+      rig.primaryMaterial.color.setHex(camoTint);
+    }
     rig.root.position.y = 0.22;
     scene.add(rig.root);
 
@@ -157,7 +167,7 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
         container.removeChild(renderer.domElement);
       }
     };
-  }, [tankClass, team]);
+  }, [tankClass, team, camo]);
 
   return (
     <div

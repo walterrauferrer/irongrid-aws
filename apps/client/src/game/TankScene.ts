@@ -5,6 +5,7 @@ import {
   MAPS,
   TANK_CLASSES,
   clamp,
+  clampPredictedTankAgainstOthers,
   createHealthyModules,
   getEffectiveTankSpec,
   getTerrainHeight,
@@ -15,6 +16,7 @@ import {
   type FlagState,
   type GameBalanceConfig,
   type HitEvent,
+  type MapBiome,
   type MapDefinition,
   type MapId,
   type PlayerInput,
@@ -34,6 +36,7 @@ import {
 } from './pbrTextures';
 import type { SoundEngine } from './soundEngine';
 import { buildWunderwaffeTank } from './tankModels';
+import { TANK_CAMOS, type PlayerPreferences, type TankCamoId } from '../playerPrefs';
 
 export type AimPenStatus = 'none' | 'pen' | 'risk' | 'bounce';
 
@@ -141,22 +144,44 @@ function createTextSprite(
   return sprite;
 }
 
-function createSkyDome(isValley: boolean): THREE.Mesh {
+function createSkyDome(biome: MapBiome): THREE.Mesh {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  if (isValley) {
-    // Realistic overcast European battlefield daylight (Normandy / reference photo sky!)
+  if (biome === 'desert') {
+    grad.addColorStop(0.0, '#2a6298');
+    grad.addColorStop(0.32, '#7db2cf');
+    grad.addColorStop(0.58, '#e8cda0');
+    grad.addColorStop(0.78, '#f3bf78');
+    grad.addColorStop(1.0, '#9e7545');
+  } else if (biome === 'winter') {
+    grad.addColorStop(0.0, '#496682');
+    grad.addColorStop(0.34, '#8fa9bf');
+    grad.addColorStop(0.6, '#d3e1ec');
+    grad.addColorStop(0.78, '#eef5fa');
+    grad.addColorStop(1.0, '#9db0c0');
+  } else if (biome === 'autumn_village') {
+    grad.addColorStop(0.0, '#343b4c');
+    grad.addColorStop(0.34, '#6d6968');
+    grad.addColorStop(0.58, '#b58d6b');
+    grad.addColorStop(0.78, '#d9a473');
+    grad.addColorStop(1.0, '#5a4230');
+  } else if (biome === 'river') {
+    grad.addColorStop(0.0, '#2f5f8c');
+    grad.addColorStop(0.32, '#73a5c4');
+    grad.addColorStop(0.58, '#c5d9df');
+    grad.addColorStop(0.78, '#e6e0c8');
+    grad.addColorStop(1.0, '#5a6d56');
+  } else if (biome === 'valley') {
     grad.addColorStop(0.0, '#506b85');
     grad.addColorStop(0.32, '#8da4b5');
     grad.addColorStop(0.56, '#c8d1d4');
     grad.addColorStop(0.75, '#e2d6c0');
     grad.addColorStop(1.0, '#787161');
   } else {
-    // Dramatic overcast dusk industrial fortress sky
     grad.addColorStop(0.0, '#2a3c54');
     grad.addColorStop(0.34, '#5a6e82');
     grad.addColorStop(0.6, '#96a1a8');
@@ -275,6 +300,8 @@ export class TankScene {
   private readonly onReticleMove?: (xPct: number, yPct: number, visible: boolean) => void;
   private readonly onWebglContextChange?: (lost: boolean) => void;
   private balanceConfig: GameBalanceConfig | undefined;
+  private aimSensitivity = 1.0;
+  private tankCamo: TankCamoId = 'standard';
 
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
@@ -362,9 +389,17 @@ export class TankScene {
     this.onWebglContextChange = onWebglContextChange;
     this.balanceConfig = balanceConfig;
 
-    const isValley = mapId === 'flag_valley' || mapId === 'hill_73' || mapId === 'river_crossing';
-    this.scene.fog = new THREE.FogExp2(isValley ? 0xb5b7ad : 0x777e84, 0.0042);
-    this.scene.add(createSkyDome(isValley));
+    const biome = this.map.biome;
+    const fogColorByBiome: Record<MapBiome, number> = {
+      industrial: 0x777e84,
+      desert: 0xd9be93,
+      autumn_village: 0x9b8773,
+      valley: 0xb5b7ad,
+      winter: 0xcbd8e4,
+      river: 0xaabcc2,
+    };
+    this.scene.fog = new THREE.FogExp2(fogColorByBiome[biome], biome === 'desert' ? 0.0034 : 0.004);
+    this.scene.add(createSkyDome(biome));
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -377,22 +412,41 @@ export class TankScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = biome === 'winter' ? 1.02 : biome === 'desert' ? 1.12 : 1.08;
     container.appendChild(this.renderer.domElement);
 
-    // PMREM Environment Map -> transforms steel armor & wet mud puddles into realistic PBR!
-    this.envMap = createBattlefieldEnvMap(this.renderer, isValley);
+    // PMREM Environment Map tuned to the active theater biome
+    this.envMap = createBattlefieldEnvMap(this.renderer, biome);
     this.scene.environment = this.envMap;
 
-    // Warm diffused European battlefield sunlight + sky fill + cool rim light
-    const hemi = new THREE.HemisphereLight(
-      isValley ? 0xdbeafe : 0xcbd5e1,
-      isValley ? 0x5c5340 : 0x3b3a36,
-      0.85
-    );
+    const hemiSky: Record<MapBiome, number> = {
+      industrial: 0xcbd5e1,
+      desert: 0xfef3c7,
+      autumn_village: 0xfde68a,
+      valley: 0xdbeafe,
+      winter: 0xe0f2fe,
+      river: 0xdbeafe,
+    };
+    const hemiGround: Record<MapBiome, number> = {
+      industrial: 0x3b3a36,
+      desert: 0x8a6437,
+      autumn_village: 0x5c4330,
+      valley: 0x5c5340,
+      winter: 0x94a3b8,
+      river: 0x3e4f3a,
+    };
+    const hemi = new THREE.HemisphereLight(hemiSky[biome], hemiGround[biome], biome === 'winter' ? 1.05 : 0.85);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(isValley ? 0xfff0d4 : 0xffdfbe, 2.05);
+    const sunColor: Record<MapBiome, number> = {
+      industrial: 0xffdfbe,
+      desert: 0xffe4ad,
+      autumn_village: 0xffc994,
+      valley: 0xfff0d4,
+      winter: 0xeff8ff,
+      river: 0xfff5de,
+    };
+    const sun = new THREE.DirectionalLight(sunColor[biome], biome === 'desert' ? 2.3 : 2.0);
     sun.position.set(78, 92, 54);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
@@ -416,6 +470,16 @@ export class TankScene {
 
   public setBalanceConfig(cfg: GameBalanceConfig): void {
     this.balanceConfig = cfg;
+  }
+
+  public setPreferences(prefs: PlayerPreferences): void {
+    this.aimSensitivity = clamp(prefs.aimSensitivity, 0.5, 2.0);
+    this.tankCamo = prefs.tankCamo;
+    const selfVis = this.tanks.get(this.playerId);
+    if (selfVis) {
+      const tint = TANK_CAMOS[this.tankCamo].tintHex;
+      selfVis.primaryMaterial.color.setHex(tint ?? 0xffffff);
+    }
   }
 
   public setPingMs(ms: number): void {
@@ -458,10 +522,13 @@ export class TankScene {
 
   public setInteractiveMode(active: boolean): void {
     this.interactiveMode = active;
+    // Always clear buffered trigger state on mode/respawn transitions so spawning NEVER fires accidentally!
+    this.mouseDown = false;
+    this.fireQueued = false;
+    this.touchFire = false;
     if (!active) {
-      this.mouseDown = false;
+      this.keys.clear();
       this.rightDragging = false;
-      this.touchFire = false;
       this.touchThrottle = 0;
       this.touchTurn = 0;
       this.aimTouchId = null;
@@ -478,14 +545,14 @@ export class TankScene {
   }
 
   private buildArena(): void {
-    const isValley =
-      this.map.id === 'flag_valley' || this.map.id === 'hill_73' || this.map.id === 'river_crossing';
+    const biome = this.map.biome;
+    const isValley = biome === 'valley' || biome === 'winter' || biome === 'river';
     const half = this.map.arenaHalf;
     const size = this.map.arenaSize;
 
-    // 1024x1024 PBR muddy European battlefield ground WITH real 3D rolling hills & sunken valleys!
+    // High-resolution 96x96 PBR terrain mesh so hill crests match server math tightly (zero invisible lips!)
     const groundPbr = getBattlefieldGroundPbr(this.map.id);
-    const floorGeo = new THREE.PlaneGeometry(size, size, 56, 56);
+    const floorGeo = new THREE.PlaneGeometry(size, size, 96, 96);
     floorGeo.rotateX(-Math.PI / 2);
     const posAttr = floorGeo.attributes.position;
     for (let i = 0; i < posAttr.count; i++) {
@@ -501,7 +568,7 @@ export class TankScene {
         bumpMap: groundPbr.bumpMap,
         bumpScale: 0.16,
         roughnessMap: groundPbr.roughnessMap,
-        roughness: 0.96,
+        roughness: biome === 'winter' ? 0.78 : 0.96,
         metalness: 0.08,
       })
     );
@@ -509,10 +576,36 @@ export class TankScene {
     this.scene.add(floor);
     this.worldColliders.push(floor);
 
+    // River Crossing: shimmering shallow blue water along the sunken diagonal riverbed!
+    if (biome === 'river') {
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(size * 0.98, size * 0.98),
+        new THREE.MeshStandardMaterial({
+          color: 0x2a6f8f,
+          roughness: 0.16,
+          metalness: 0.42,
+          transparent: true,
+          opacity: 0.72,
+        })
+      );
+      water.rotation.x = -Math.PI / 2;
+      water.position.y = -0.82;
+      water.receiveShadow = true;
+      this.scene.add(water);
+    }
+
+    const outerColorByBiome: Record<MapBiome, number> = {
+      industrial: 0x3b3935,
+      desert: 0xb68d57,
+      autumn_village: 0x4c3f30,
+      valley: 0x4b4936,
+      winter: 0xc0cedb,
+      river: 0x3f4e34,
+    };
     const outerGround = new THREE.Mesh(
       new THREE.PlaneGeometry(size * 3.8, size * 3.8),
       new THREE.MeshStandardMaterial({
-        color: isValley ? 0x4b4936 : 0x3b3935,
+        color: outerColorByBiome[biome],
         roughness: 0.98,
       })
     );
@@ -546,6 +639,7 @@ export class TankScene {
       bumpMap: brickPbr.bumpMap,
       bumpScale: 0.12,
       roughnessMap: brickPbr.roughnessMap,
+      color: biome === 'desert' ? 0xd9b382 : biome === 'winter' ? 0xcbd5e1 : 0xffffff,
       roughness: 0.92,
       metalness: 0.05,
     });
@@ -554,13 +648,31 @@ export class TankScene {
       bumpMap: concretePbr.bumpMap,
       bumpScale: 0.1,
       roughnessMap: concretePbr.roughnessMap,
+      color:
+        biome === 'desert'
+          ? 0xd6b180
+          : biome === 'winter'
+            ? 0xdbe5ef
+            : biome === 'autumn_village'
+              ? 0xc7bba8
+              : 0xffffff,
       roughness: 0.9,
       metalness: 0.06,
     });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x3a3733, roughness: 0.85, metalness: 0.15 });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: biome === 'desert' ? 0x8a6a47 : biome === 'winter' ? 0xe2ebf4 : 0x3a3733,
+      roughness: 0.85,
+      metalness: 0.15,
+    });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x4a3423, roughness: 0.92 });
-    const roofTileMat = new THREE.MeshStandardMaterial({ color: 0x5c3629, roughness: 0.88 });
-    const sandbagMat = new THREE.MeshStandardMaterial({ color: 0x9c8b6d, roughness: 0.96 });
+    const roofTileMat = new THREE.MeshStandardMaterial({
+      color: biome === 'winter' ? 0xe2edf5 : biome === 'desert' ? 0xb58d5b : 0x5c3629,
+      roughness: 0.88,
+    });
+    const sandbagMat = new THREE.MeshStandardMaterial({
+      color: biome === 'winter' ? 0xdbe6f0 : biome === 'desert' ? 0xc29e69 : 0x9c8b6d,
+      roughness: 0.96,
+    });
     const rustSteelMat = new THREE.MeshStandardMaterial({ color: 0x45352c, roughness: 0.72, metalness: 0.6 });
     const darkInteriorMat = new THREE.MeshBasicMaterial({ color: 0x0b0c0e });
 
@@ -784,56 +896,106 @@ export class TankScene {
     woodMat: THREE.Material,
     rustMat: THREE.Material
   ): void {
+    const biome = this.map.biome;
     const outerGroup = new THREE.Group();
 
-    // Soft rolling wooded hills on the horizon
+    // Horizon terrain silhouettes tailored per biome (sandstone mesas, snowy Alps, autumn hills, etc.)
+    const hillColorByBiome: Record<MapBiome, number> = {
+      industrial: 0x3b4046,
+      desert: 0xb68650,
+      autumn_village: 0x6b5239,
+      valley: 0x454f38,
+      winter: 0xcbd7e3,
+      river: 0x3d4d38,
+    };
     const hillMat = new THREE.MeshStandardMaterial({
-      color: isValley ? 0x454f38 : 0x3b4046,
+      color: hillColorByBiome[biome],
       roughness: 1,
     });
     for (let i = 0; i < 20; i++) {
       const ang = (i / 20) * Math.PI * 2;
       const dist = half + 72 + (i % 3) * 20;
-      const hill = new THREE.Mesh(
-        new THREE.ConeGeometry(34 + (i % 4) * 11, 22 + (i % 3) * 9, 9),
-        hillMat
-      );
+      const hill =
+        biome === 'desert'
+          ? new THREE.Mesh(
+              new THREE.CylinderGeometry(16 + (i % 4) * 6, 36 + (i % 4) * 10, 20 + (i % 3) * 8, 7),
+              hillMat
+            )
+          : new THREE.Mesh(
+              new THREE.ConeGeometry(34 + (i % 4) * 11, 22 + (i % 3) * 9, 9),
+              hillMat
+            );
       hill.position.set(Math.cos(ang) * dist, 8, Math.sin(ang) * dist);
       outerGroup.add(hill);
     }
 
-    // Iconic ruined European church bell-tower on the horizon
-    const church = new THREE.Group();
-    church.position.set(half + 26, 0, -half * 0.55);
-    const nave = new THREE.Mesh(new THREE.BoxGeometry(14, 11, 22), concreteMat);
-    nave.position.y = 5.5;
-    church.add(nave);
-    const steepleBase = new THREE.Mesh(new THREE.BoxGeometry(7.5, 22, 7.5), concreteMat);
-    steepleBase.position.set(0, 11, 8);
-    church.add(steepleBase);
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(4.8, 12, 4), brickMat);
-    spire.position.set(0, 27.5, 8);
-    spire.rotation.y = Math.PI / 4;
-    church.add(spire);
-    outerGroup.add(church);
-    this.smokeStacks.push({ x: half + 24, y: 12, z: -half * 0.55 });
+    // Landmark silhouette on the horizon (factory stacks on industrial, desert radar/outpost on desert, church on European)
+    if (biome !== 'desert') {
+      const church = new THREE.Group();
+      church.position.set(half + 26, 0, -half * 0.55);
+      const nave = new THREE.Mesh(new THREE.BoxGeometry(14, 11, 22), concreteMat);
+      nave.position.y = 5.5;
+      church.add(nave);
+      const steepleBase = new THREE.Mesh(new THREE.BoxGeometry(7.5, 22, 7.5), concreteMat);
+      steepleBase.position.set(0, 11, 8);
+      church.add(steepleBase);
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(4.8, 12, 4), brickMat);
+      spire.position.set(0, 27.5, 8);
+      spire.rotation.y = Math.PI / 4;
+      church.add(spire);
+      outerGroup.add(church);
+      this.smokeStacks.push({ x: half + 24, y: 12, z: -half * 0.55 });
+    }
 
-    // Multi-tiered European spruce forest lining the battlefield perimeter
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3525, roughness: 0.96 });
-    const foliageMat = new THREE.MeshStandardMaterial({ color: 0x2f4729, roughness: 0.9 });
-    const foliageDarkMat = new THREE.MeshStandardMaterial({ color: 0x22361f, roughness: 0.94 });
+    // Biome-specific perimeter vegetation / rock outcrops
+    if (biome === 'desert') {
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0xa67744, roughness: 0.96 });
+      for (let i = 0; i < 48; i++) {
+        const side = i % 4;
+        const along = ((i * 37) % (half * 2 + 24)) - (half + 12);
+        const out = half + 8 + ((i * 13) % 28);
+        const tx = side === 0 ? along : side === 1 ? along : side === 2 ? -out : out;
+        const tz = side === 0 ? -out : side === 1 ? out : along;
+        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(2.8 + (i % 4) * 1.1, 0), rockMat);
+        rock.scale.set(1.4, 0.85, 1.2);
+        rock.position.set(tx, 1.4, tz);
+        outerGroup.add(rock);
+      }
+    } else {
+      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3525, roughness: 0.96 });
+      const foliageMat = new THREE.MeshStandardMaterial({
+        color:
+          biome === 'winter'
+            ? 0xcbd9e6
+            : biome === 'autumn_village'
+              ? 0xa85726
+              : isValley
+                ? 0x2f4729
+                : 0x293b25,
+        roughness: 0.9,
+      });
+      const foliageDarkMat = new THREE.MeshStandardMaterial({
+        color:
+          biome === 'winter'
+            ? 0x455c52
+            : biome === 'autumn_village'
+              ? 0x7c341d
+              : 0x22361f,
+        roughness: 0.94,
+      });
 
-    for (let i = 0; i < 64; i++) {
-      const side = i % 4;
-      const along = ((i * 37) % (half * 2 + 28)) - (half + 14);
-      const out = half + 6 + ((i * 13) % 30);
-      const tx = side === 0 ? along : side === 1 ? along : side === 2 ? -out : out;
-      const tz = side === 0 ? -out : side === 1 ? out : along;
+      for (let i = 0; i < 64; i++) {
+        const side = i % 4;
+        const along = ((i * 37) % (half * 2 + 28)) - (half + 14);
+        const out = half + 6 + ((i * 13) % 30);
+        const tx = side === 0 ? along : side === 1 ? along : side === 2 ? -out : out;
+        const tz = side === 0 ? -out : side === 1 ? out : along;
 
-      const s = 0.85 + (i % 5) * 0.16;
-      const tree = createSpruceTree(trunkMat, foliageMat, foliageDarkMat, s);
-      tree.position.set(tx, 0, tz);
-      outerGroup.add(tree);
+        const s = 0.85 + (i % 5) * 0.16;
+        const tree = createSpruceTree(trunkMat, foliageMat, foliageDarkMat, s);
+        tree.position.set(tx, 0, tz);
+        outerGroup.add(tree);
+      }
     }
 
     // Perimeter ruined village houses outside the walls
@@ -1264,6 +1426,12 @@ export class TankScene {
     isSelf: boolean
   ): TankVisual {
     const rig = buildWunderwaffeTank(tankClass, team, isSelf);
+    if (isSelf) {
+      const tint = TANK_CAMOS[this.tankCamo].tintHex;
+      if (tint !== null) {
+        rig.primaryMaterial.color.setHex(tint);
+      }
+    }
 
     // Translucent 2-second Spawn Protection energy dome!
     const shieldR = TANK_CLASSES[tankClass].radius * 1.48;
@@ -1306,7 +1474,9 @@ export class TankScene {
       const tagSprite = createTextSprite(
         `${name} · ${unitName}`,
         team === 'allies' ? '#bef264' : '#fca5a5',
-        'rgba(2, 6, 23, 0.8)'
+        'rgba(2, 6, 23, 0.82)',
+        4.6,
+        0.74
       );
       tagSprite.position.set(0, 0.52, 0);
       hpBillboard.add(tagSprite);
@@ -1435,6 +1605,8 @@ export class TankScene {
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
     this.sound.unlock();
     if (!this.interactiveMode) return;
     this.keys.add(e.code);
@@ -1460,10 +1632,10 @@ export class TankScene {
   private readonly handleMouseMove = (e: MouseEvent): void => {
     if (!this.interactiveMode) return;
     if (!this.pointerLocked && !this.rightDragging) return;
-    const sensitivity = this.sniperMode ? 0.0012 : 0.0024;
+    const sensitivity = (this.sniperMode ? 0.0012 : 0.0024) * this.aimSensitivity;
     this.cameraYaw -= e.movementX * sensitivity;
-    const minPitch = this.sniperMode ? -0.34 : -0.10;
-    const maxPitch = this.sniperMode ? 0.18 : 0.46;
+    const minPitch = this.sniperMode ? -0.34 : -0.14;
+    const maxPitch = this.sniperMode ? 0.22 : 0.48;
     this.cameraPitch = clamp(this.cameraPitch + e.movementY * sensitivity, minPitch, maxPitch);
   };
 
@@ -1472,7 +1644,9 @@ export class TankScene {
     if (!this.interactiveMode) return;
     if (e.button === 0) {
       if (!this.pointerLocked) {
+        // Click-to-start / regain control after respawn ONLY locks pointer — NEVER wastes a shot!
         this.renderer.domElement.requestPointerLock?.();
+        return;
       }
       this.mouseDown = true;
       this.fireQueued = true;
@@ -1763,19 +1937,30 @@ export class TankScene {
     const dz = aimPoint.z - tz;
     const horiz = Math.hypot(dx, dz) || 1;
 
+    // WoTB-style ballistic gravity-drop compensation so aiming over hills lands ON the reticle instead of clipping ridges!
+    const mySpec = getEffectiveTankSpec(selfVis.tankClass, this.balanceConfig);
+    const tFlight = clamp(horiz / Math.max(25, mySpec.shellSpeed), 0, 1.8);
+    const gravCompY = 0.5 * mySpec.shellGravity * tFlight * tFlight;
+
     this.desiredTurretYaw = Math.atan2(dx, dz);
-    this.desiredBarrelPitch = clamp(Math.atan2(dy, horiz), BARREL_MIN_PITCH, BARREL_MAX_PITCH);
+    this.desiredBarrelPitch = clamp(
+      Math.atan2(dy + gravCompY, horiz),
+      BARREL_MIN_PITCH,
+      BARREL_MAX_PITCH
+    );
 
     const actualYaw = selfVis.root.rotation.y + selfVis.turretPivot.rotation.y;
     const actualPitch = -selfVis.barrelPivot.rotation.x;
-    const gunDir = new THREE.Vector3(
-      Math.sin(actualYaw) * Math.cos(actualPitch),
-      Math.sin(actualPitch),
-      Math.cos(actualYaw) * Math.cos(actualPitch)
-    );
-    const gunWorldTarget = new THREE.Vector3(tx, muzzleWorldY, tz).addScaledVector(
-      gunDir,
-      Math.min(85, Math.max(18, horiz))
+    const cosActual = Math.cos(actualPitch);
+    const projDist = clamp(horiz, 10, 130);
+    const tActual = clamp(projDist / Math.max(25, mySpec.shellSpeed), 0, 1.8);
+    const dropActualY = 0.5 * mySpec.shellGravity * tActual * tActual;
+    // Project the TRUE ballistic impact point (gravity drop applied!) so the gun reticle
+    // aligns EXACTLY on the crosshair & terrain instead of floating above hill crests!
+    const gunWorldTarget = new THREE.Vector3(
+      tx + Math.sin(actualYaw) * cosActual * projDist,
+      muzzleWorldY + Math.sin(actualPitch) * projDist - dropActualY,
+      tz + Math.cos(actualYaw) * cosActual * projDist
     );
     const projected = gunWorldTarget.clone().project(this.camera);
     const gunVisible = projected.z < 1 && projected.z > -1;
@@ -1931,6 +2116,19 @@ export class TankScene {
           this.map,
           this.balanceConfig
         );
+        // Immediate solid tank-to-tank collision in 60 FPS prediction (zero ghosting into allies/enemies!)
+        const otherAlive: Array<{ x: number; z: number; bodyYaw: number; tankClass: TankClass }> = [];
+        for (const o of this.tanks.values()) {
+          if (o.alive && o.id !== this.playerId) {
+            otherAlive.push({
+              x: o.root.position.x,
+              z: o.root.position.z,
+              bodyYaw: o.root.rotation.y,
+              tankClass: o.tankClass,
+            });
+          }
+        }
+        clampPredictedTankAgainstOthers(predTank, otherAlive, this.map);
         this.selfPred.x = predTank.x;
         this.selfPred.z = predTank.z;
         this.selfPred.speed = predTank.speed;
