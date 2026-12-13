@@ -7,6 +7,7 @@ import {
   clamp,
   getEffectiveTankSpec,
   normalizeAngle,
+  pointInsideObstacle,
   stepTankMotion,
   type FlagState,
   type GameBalanceConfig,
@@ -937,7 +938,8 @@ export class TankScene {
       }
 
       vis.alive = ts.alive;
-      vis.root.visible = ts.alive || vis.wreckTimer > 0;
+      vis.root.visible =
+        isSelf && this.sniperMode && this.interactiveMode ? false : ts.alive || vis.wreckTimer > 0;
       vis.shieldMesh.visible = ts.alive && ts.spawnProtection > 0;
       if (vis.shieldMesh.visible) {
         const mat = vis.shieldMesh.material as THREE.MeshBasicMaterial;
@@ -969,6 +971,9 @@ export class TankScene {
           this.selfPred.bodyYaw = ts.bodyYaw;
           this.selfPred.turretYaw = ts.turretYaw;
           this.selfPred.barrelPitch = ts.barrelPitch;
+          if (!vis.alive && ts.alive) {
+            this.cameraYaw = ts.bodyYaw;
+          }
         }
       }
 
@@ -1506,12 +1511,44 @@ export class TankScene {
     this.renderer.setSize(w, h);
   };
 
+  private hasTankLineOfSight(
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    height: number
+  ): boolean {
+    const dist = Math.hypot(x2 - x1, z2 - z1);
+    const steps = Math.max(8, Math.min(34, Math.ceil(dist / 2.8)));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const px = x1 + (x2 - x1) * t;
+      const pz = z1 + (z2 - z1) * t;
+      if (pointInsideObstacle(px, height, pz, this.map.obstacles)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private estimateArmorPreview(
     selfVis: TankVisual,
     rayOrigin: THREE.Vector3,
     rayDir: THREE.Vector3
   ): { status: AimPenStatus; distanceM: number; targetName: string; targetClass: string } {
     const mySpec = getEffectiveTankSpec(selfVis.tankClass, this.balanceConfig);
+
+    // First find nearest solid obstacle along the aim ray so buildings block armor info!
+    let obstacleDist = Infinity;
+    if (this.obstacleColliders.length > 0) {
+      this.raycaster.set(rayOrigin, rayDir);
+      this.raycaster.far = 145;
+      const wallHits = this.raycaster.intersectObjects(this.obstacleColliders, false);
+      const firstWall = wallHits.find((h) => h.distance > (this.sniperMode ? 1.5 : 3.5));
+      if (firstWall) obstacleDist = firstWall.distance;
+      this.raycaster.far = Infinity;
+    }
+
     let bestEnemy: TankVisual | null = null;
     let bestDist = Infinity;
 
@@ -1521,9 +1558,23 @@ export class TankScene {
       const toCenter = center.clone().sub(rayOrigin);
       const proj = toCenter.dot(rayDir);
       if (proj < 3 || proj > 140) continue;
+      // Enemy hidden behind a building/wall along camera ray -> NEVER show armor readout!
+      if (proj > obstacleDist - 0.5) continue;
       const closest = rayOrigin.clone().addScaledVector(rayDir, proj);
       const r = TANK_CLASSES[other.tankClass].radius + 0.55;
       if (closest.distanceTo(center) <= r && proj < bestDist) {
+        // Also verify actual turret-to-enemy Line of Sight so 3rd-person camera peaking over walls doesn't x-ray!
+        if (
+          !this.hasTankLineOfSight(
+            selfVis.root.position.x,
+            selfVis.root.position.z,
+            other.root.position.x,
+            other.root.position.z,
+            Math.max(1.3, mySpec.muzzleHeight)
+          )
+        ) {
+          continue;
+        }
         bestDist = proj;
         bestEnemy = other;
       }
@@ -1580,6 +1631,8 @@ export class TankScene {
     const shakeY = this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake : 0;
 
     if (this.sniperMode && this.interactiveMode) {
+      // Hide player's own tank completely in Sniper optic so Heavy roofs/barrels NEVER block sight!
+      selfVis.root.visible = false;
       const lookPitch = -this.cameraPitch;
       const cosP = Math.cos(lookPitch);
       const dirX = Math.sin(this.cameraYaw) * cosP;
@@ -1587,16 +1640,17 @@ export class TankScene {
       const dirZ = Math.cos(this.cameraYaw) * cosP;
 
       this.camera.position.set(
-        tx + dirX * 1.45 + shakeX * 0.35,
-        muzzleH + 0.65 + shakeY * 0.35,
-        tz + dirZ * 1.45
+        tx + dirX * 1.9 + shakeX * 0.3,
+        muzzleH + 0.35 + shakeY * 0.3,
+        tz + dirZ * 1.9
       );
       this.camera.lookAt(
-        this.camera.position.x + dirX * 55,
-        this.camera.position.y + dirY * 55,
-        this.camera.position.z + dirZ * 55
+        this.camera.position.x + dirX * 60,
+        this.camera.position.y + dirY * 60,
+        this.camera.position.z + dirZ * 60
       );
     } else {
+      selfVis.root.visible = selfVis.alive || selfVis.wreckTimer > 0;
       // Grounded WoTB-style 3rd-person camera right over the turret (lower, heavier feel!)
       const desiredDist = selfVis.tankClass === 'heavy' ? this.cameraDistance + 2.0 : this.cameraDistance;
       const pivotY = muzzleH + 0.72;

@@ -43,7 +43,13 @@ export class RoomManager {
   public createRoom(
     name: string,
     creator: ConnectedPlayer,
-    options?: { mode?: RoomMode; gameType?: GameType; mapId?: MapId; fillBots?: boolean }
+    options?: {
+      mode?: RoomMode;
+      gameType?: GameType;
+      mapId?: MapId;
+      fillBots?: boolean;
+      preferredTeam?: Team;
+    }
   ): { room: GameRoom; team: Team; error?: undefined } | { error: string; room?: undefined } {
     const now = Date.now();
     const lastCreated = this.lastRoomCreatedAt.get(creator.id) ?? 0;
@@ -75,7 +81,7 @@ export class RoomManager {
     });
     this.rooms.set(roomId, room);
 
-    const team = room.addPlayer(creator);
+    const team = room.addPlayer(creator, options?.preferredTeam);
     if (!team) {
       room.dispose();
       this.rooms.delete(roomId);
@@ -101,13 +107,14 @@ export class RoomManager {
 
   public joinRoom(
     roomId: string,
-    player: ConnectedPlayer
+    player: ConnectedPlayer,
+    preferredTeam?: Team
   ): { room: GameRoom; team: Team } | null {
     const room = this.rooms.get(roomId);
     if (!room) return null;
 
     this.leaveCurrentRoom(player.id);
-    const team = room.addPlayer(player);
+    const team = room.addPlayer(player, preferredTeam);
     if (!team) return null;
 
     this.playerRoom.set(player.id, roomId);

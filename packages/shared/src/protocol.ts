@@ -187,9 +187,10 @@ export type ClientMessage =
       gameType?: GameType;
       mapId?: MapId;
       fillBots?: boolean;
+      preferredTeam?: Team;
       callsign?: string;
     }
-  | { type: 'join_room'; roomId: string; callsign?: string }
+  | { type: 'join_room'; roomId: string; preferredTeam?: Team; callsign?: string }
   | { type: 'select_class'; tankClass: TankClass }
   | { type: 'leave_room' }
   | { type: 'input'; input: PlayerInput }

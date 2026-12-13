@@ -228,7 +228,7 @@ export class GameRoom {
     };
   }
 
-  public addPlayer(player: ConnectedPlayer): Team | null {
+  public addPlayer(player: ConnectedPlayer, preferredTeam?: Team): Team | null {
     if (this.status === 'finished') return null;
 
     let alliesHumans = 0;
@@ -241,7 +241,20 @@ export class GameRoom {
     }
 
     let team: Team | null = null;
-    if (alliesHumans < this.maxPerTeam && alliesHumans <= axisHumans) {
+    if (preferredTeam === 'allies' && alliesHumans < this.maxPerTeam) {
+      // Without bots, avoid creating a 2v0 waiting stall when the other team is still empty
+      if (!this.fillBots && alliesHumans >= 1 && axisHumans === 0 && axisHumans < this.maxPerTeam) {
+        team = 'axis';
+      } else {
+        team = 'allies';
+      }
+    } else if (preferredTeam === 'axis' && axisHumans < this.maxPerTeam) {
+      if (!this.fillBots && axisHumans >= 1 && alliesHumans === 0 && alliesHumans < this.maxPerTeam) {
+        team = 'allies';
+      } else {
+        team = 'axis';
+      }
+    } else if (alliesHumans < this.maxPerTeam && alliesHumans <= axisHumans) {
       team = 'allies';
     } else if (axisHumans < this.maxPerTeam) {
       team = 'axis';
@@ -951,6 +964,33 @@ export class GameRoom {
         if (!tank.alive) {
           tank.respawnRemaining = Math.max(0, tank.respawnRemaining - TICK_DT);
           if (tank.respawnRemaining <= 0) {
+            // Smart auto-balance (only when bots are OFF and human team difference >= 2, e.g. 1v3 -> 2v2, never on 2v3!)
+            if (!this.fillBots && !tank.isBot) {
+              let alliesHumans = 0;
+              let axisHumans = 0;
+              for (const t of this.tanks.values()) {
+                if (!t.isBot) {
+                  if (t.team === 'allies') alliesHumans++;
+                  else axisHumans++;
+                }
+              }
+              if (
+                tank.team === 'allies' &&
+                alliesHumans - axisHumans >= 2 &&
+                axisHumans < this.maxPerTeam
+              ) {
+                tank.team = 'axis';
+                this.onChange();
+              } else if (
+                tank.team === 'axis' &&
+                axisHumans - alliesHumans >= 2 &&
+                alliesHumans < this.maxPerTeam
+              ) {
+                tank.team = 'allies';
+                this.onChange();
+              }
+            }
+
             const sp = this.getSpawnPoint(tank.team, Math.floor(Math.random() * 6));
             tank.x = sp.x;
             tank.z = sp.z;

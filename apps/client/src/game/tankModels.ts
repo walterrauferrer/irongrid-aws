@@ -378,6 +378,22 @@ function addSmokeDischargers(
  * caged headlights (realistic brush guards!), driver periscope hood, front ladder/grip rungs,
  * tow hooks, side toolboxes & grab handles!
  */
+interface HullFittingsSpec {
+  isHeavyAxis?: boolean;
+  hasHullMg?: boolean;
+  hasDriverHood?: boolean;
+  driverHoodZ?: number;
+  headlightX?: number;
+  headlightY?: number;
+  headlightZ?: number;
+  headlightMountY?: number;
+  mgX?: number;
+  mgY?: number;
+  mgZ?: number;
+  shackleY?: number;
+  shackleZ?: number;
+}
+
 function addPrecisionHullFittings(
   parent: THREE.Group,
   width: number,
@@ -388,8 +404,12 @@ function addPrecisionHullFittings(
   metalMat: THREE.Material,
   rustMat: THREE.Material,
   opticMat: THREE.Material,
-  isHeavyAxis = false
+  opts: HullFittingsSpec = {}
 ): void {
+  const isHeavyAxis = opts.isHeavyAxis ?? false;
+  const hasHullMg = opts.hasHullMg ?? true;
+  const hasDriverHood = opts.hasDriverHood ?? true;
+
   // 1. Multi-bar 3D louvered engine intake grilles + bolted circular cooling fans
   for (const gx of [-width * 0.25, width * 0.25]) {
     const frame = new THREE.Mesh(
@@ -422,74 +442,89 @@ function addPrecisionHullFittings(
   if (isHeavyAxis) {
     for (const ex of [-width * 0.22, width * 0.22]) {
       const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 1.08, 14), rustMat);
-      stack.position.set(ex, topY - 0.28, -length * 0.52);
+      stack.position.set(ex, topY - 0.28, -length * 0.51);
       stack.castShadow = true;
       parent.add(stack);
 
       const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.74, 0.26), armorMat);
-      shroud.position.set(ex, topY - 0.35, -length * 0.55);
+      shroud.position.set(ex, topY - 0.35, -length * 0.54);
       parent.add(shroud);
     }
   } else {
     for (const ex of [-width * 0.28, width * 0.28]) {
       const muffler = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.13, 0.72, 12), rustMat);
       muffler.rotation.x = Math.PI / 2.5;
-      muffler.position.set(ex, topY - 0.16, -length * 0.52);
+      muffler.position.set(ex, topY - 0.16, -length * 0.5);
       parent.add(muffler);
     }
   }
 
-  // 3. Armored driver periscope hood + blue-tinted optic glass slit!
-  const driverHood = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.42), armorMat);
-  driverHood.position.set(-width * 0.24, topY + 0.08, length * 0.3);
-  driverHood.castShadow = true;
-  parent.add(driverHood);
-  const driverOptic = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.09, 0.08), opticMat);
-  driverOptic.position.set(-width * 0.24, topY + 0.1, length * 0.3 + 0.2);
-  parent.add(driverOptic);
-
-  // 4. Front glacis crew climbing ladder rungs (signature mechanical detail from reference!)
-  const ladderZ = length * 0.41;
-  for (let r = 0; r < 3; r++) {
-    const rung = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.035, 0.035), darkMat);
-    rung.position.set(0, topY - 0.14 - r * 0.14, ladderZ + r * 0.08);
-    parent.add(rung);
+  // 3. Armored driver periscope hood flush on flat front hull deck
+  if (hasDriverHood) {
+    const dhZ = opts.driverHoodZ ?? length * 0.24;
+    const driverHood = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.18, 0.4), armorMat);
+    driverHood.position.set(-width * 0.24, topY + 0.07, dhZ);
+    driverHood.castShadow = true;
+    parent.add(driverHood);
+    const driverOptic = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.085, 0.07), opticMat);
+    driverOptic.position.set(-width * 0.24, topY + 0.09, dhZ + 0.19);
+    parent.add(driverOptic);
   }
 
-  // 5. Realistic Caged Headlights (steel brush guard hoops + dark glass optics — no white blobs!)
-  for (const lx of [-width * 0.38, width * 0.38]) {
+  // 4. Flush-mounted Caged Headlights with solid steel mounting pedestals (zero floating!)
+  const hlX = opts.headlightX ?? width * 0.38;
+  const hlY = opts.headlightY ?? topY + 0.09;
+  const hlZ = opts.headlightZ ?? length * 0.32;
+  const mountY = opts.headlightMountY ?? topY - 0.04;
+  const postH = Math.max(0.08, hlY - mountY);
+
+  const shY = opts.shackleY ?? topY - 0.36;
+  const shZ = opts.shackleZ ?? length * 0.48;
+
+  for (const side of [-1, 1]) {
+    const lx = side * hlX;
+    // Solid pedestal bolted into hull/fender armor so the lamp never floats!
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, postH, 0.12), darkMat);
+    post.position.set(lx, mountY + postH / 2, hlZ - 0.02);
+    parent.add(post);
+
     const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.16, 10), armorMat);
     housing.rotation.x = Math.PI / 2;
-    housing.position.set(lx, topY + 0.02, length * 0.42);
+    housing.position.set(lx, hlY, hlZ);
     parent.add(housing);
 
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.075, 10), opticMat);
-    lens.position.set(lx, topY + 0.02, length * 0.42 + 0.085);
+    lens.position.set(lx, hlY, hlZ + 0.085);
     parent.add(lens);
 
-    const cage = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.018, 6, 10, Math.PI), darkMat);
-    cage.position.set(lx, topY + 0.02, length * 0.42);
+    const cage = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.018, 6, 10, Math.PI), darkMat);
+    cage.position.set(lx, hlY, hlZ);
     parent.add(cage);
 
-    // Front tow shackles
-    const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.03, 6, 12), metalMat);
-    shackle.position.set(lx, topY - 0.46, length * 0.49);
+    // Front tow shackles bolted flush into lower nose
+    const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.028, 6, 12), metalMat);
+    shackle.position.set(side * (width * 0.34), shY, shZ);
     parent.add(shackle);
   }
 
-  // 6. Bow hull machine gun in armored ball mount
-  const mgBall = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), armorMat);
-  mgBall.position.set(width * 0.25, topY - 0.18, length * 0.42);
-  parent.add(mgBall);
-  const mgBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.56, 8), darkMat);
-  mgBarrel.rotation.x = Math.PI / 2;
-  mgBarrel.position.set(width * 0.25, topY - 0.18, length * 0.56);
-  parent.add(mgBarrel);
+  // 5. Bow hull machine gun embedded flush into front glacis plate (omitted on Tank Destroyers!)
+  if (hasHullMg) {
+    const mgX = opts.mgX ?? width * 0.24;
+    const mgY = opts.mgY ?? topY - 0.22;
+    const mgZ = opts.mgZ ?? length * 0.36;
+    const mgBall = new THREE.Mesh(new THREE.SphereGeometry(0.145, 12, 10), armorMat);
+    mgBall.position.set(mgX, mgY, mgZ);
+    parent.add(mgBall);
+    const mgBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.038, 0.44, 8), darkMat);
+    mgBarrel.rotation.x = Math.PI / 2;
+    mgBarrel.position.set(mgX, mgY, mgZ + 0.22);
+    parent.add(mgBarrel);
+  }
 
-  // 7. Side fender armored stowage toolboxes
+  // 6. Side fender armored stowage toolboxes
   for (const side of [-1, 1]) {
     const box = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.85), armorMat);
-    box.position.set(side * (width / 2 + 0.24), topY - 0.18, -length * 0.18);
+    box.position.set(side * (width / 2 + 0.22), topY - 0.2, -length * 0.18);
     box.castShadow = true;
     parent.add(box);
   }
@@ -776,7 +811,20 @@ export function buildWunderwaffeTank(
       darkMat,
       gunMetalMat,
       rustMat,
-      opticMat
+      opticMat,
+      {
+        hasHullMg: true,
+        driverHoodZ: 0.72,
+        headlightX: hullW * 0.46,
+        headlightY: 0.9,
+        headlightZ: 1.32,
+        headlightMountY: 0.7,
+        mgX: hullW * 0.24,
+        mgY: 0.9,
+        mgZ: 1.24,
+        shackleY: 0.66,
+        shackleZ: 1.66,
+      }
     );
     addWhipAntenna(chassisGroup, -0.78, 1.08, -1.25, 1.75);
 
@@ -897,7 +945,20 @@ export function buildWunderwaffeTank(
       darkMat,
       gunMetalMat,
       rustMat,
-      opticMat
+      opticMat,
+      {
+        hasHullMg: true,
+        driverHoodZ: 0.98,
+        headlightX: hullW * 0.48,
+        headlightY: 1.02,
+        headlightZ: 1.82,
+        headlightMountY: 0.82,
+        mgX: hullW * 0.24,
+        mgY: 1.06,
+        mgZ: isAxis ? 1.68 : 1.64,
+        shackleY: 0.78,
+        shackleZ: 2.12,
+      }
     );
     addWhipAntenna(chassisGroup, -1.0, 1.32, -1.65, 1.85);
 
@@ -1097,7 +1158,20 @@ export function buildWunderwaffeTank(
       gunMetalMat,
       rustMat,
       opticMat,
-      isAxis
+      {
+        isHeavyAxis: isAxis,
+        hasHullMg: true,
+        driverHoodZ: hL - 0.56,
+        headlightX: hullW * 0.42,
+        headlightY: 1.9,
+        headlightZ: hL - 0.34,
+        headlightMountY: 1.74,
+        mgX: hullW * 0.25,
+        mgY: 1.44,
+        mgZ: hL - 0.02,
+        shackleY: 0.96,
+        shackleZ: hL + 0.12,
+      }
     );
     addWhipAntenna(chassisGroup, 1.4, 1.78, -hullL * 0.36, 2.35);
 
@@ -1236,7 +1310,17 @@ export function buildWunderwaffeTank(
       darkMat,
       gunMetalMat,
       rustMat,
-      opticMat
+      opticMat,
+      {
+        hasHullMg: false, // Tank Destroyers have NO bow hull machine gun!
+        hasDriverHood: false, // Casemate already integrates driver optics!
+        headlightX: hullW * 0.49,
+        headlightY: 1.0,
+        headlightZ: 1.78,
+        headlightMountY: 0.82,
+        shackleY: 0.78,
+        shackleZ: 2.22,
+      }
     );
 
     // Fixed sloped armored casemate superstructure (zero turret!)

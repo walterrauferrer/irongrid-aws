@@ -299,6 +299,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
             gameType: msg.gameType ?? 'capture',
             mapId: msg.mapId,
             fillBots: msg.fillBots ?? true,
+            preferredTeam: msg.preferredTeam,
           }
         );
         if (!created.room) {
@@ -321,11 +322,15 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
 
       case 'join_room': {
         const displayName = (msg.callsign || ctx.callsign).trim().slice(0, 20) || ctx.callsign;
-        const joined = roomManager.joinRoom(msg.roomId, {
-          id: ctx.playerId,
-          name: displayName,
-          ws,
-        });
+        const joined = roomManager.joinRoom(
+          msg.roomId,
+          {
+            id: ctx.playerId,
+            name: displayName,
+            ws,
+          },
+          msg.preferredTeam
+        );
         if (!joined) {
           send(ws, { type: 'error', message: 'Sala llena o inexistente' });
           return;

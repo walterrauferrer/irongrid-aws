@@ -15,6 +15,7 @@ import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as events from 'aws-cdk-lib/aws-events';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as lambdaNode from 'aws-cdk-lib/aws-lambda-nodejs';
@@ -488,6 +489,19 @@ export class IronGridAppStack extends cdk.Stack {
       displayName: 'IronGrid AWS Operations Alerts',
       enforceSSL: true,
     });
+    // enforceSSL replaces default SNS topic policy; explicitly allow CloudWatch Alarms in this account to publish!
+    alertsTopic.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowCloudWatchAlarmsPublish',
+        effect: iam.Effect.ALLOW,
+        principals: [new iam.ServicePrincipal('cloudwatch.amazonaws.com')],
+        actions: ['sns:Publish'],
+        resources: [alertsTopic.topicArn],
+        conditions: {
+          StringEquals: { 'aws:SourceAccount': this.account },
+        },
+      })
+    );
     alertsTopic.addSubscription(new snsSubs.EmailSubscription('walterrauferrer@gmail.com'));
     const snsAction = new cwActions.SnsAction(alertsTopic);
 

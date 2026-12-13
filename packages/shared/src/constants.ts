@@ -267,18 +267,18 @@ export const MAPS: Record<MapId, MapDefinition> = {
       // West Ruins around Flag A (Heavy/Medium brawling)
       { id: 'a-cover-n', x: -48, z: -16, halfW: 8, halfD: 2.2, height: 3.8, kind: 'wall' },
       { id: 'a-cover-s', x: -48, z: 16, halfW: 8, halfD: 2.2, height: 3.8, kind: 'wall' },
-      { id: 'a-cover-in', x: -31, z: 0, halfW: 2.5, halfD: 9, height: 4.2, kind: 'bunker' },
+      { id: 'a-cover-in', x: -35, z: 0, halfW: 2.4, halfD: 8, height: 4.2, kind: 'bunker' },
 
-      // Center Plaza around Flag B (TD sniper sightlines + hull-down berms)
-      { id: 'b-berm-n', x: 0, z: -17, halfW: 8, halfD: 1.8, height: 1.3, kind: 'low-cover' },
-      { id: 'b-berm-s', x: 0, z: 17, halfW: 8, halfD: 1.8, height: 1.3, kind: 'low-cover' },
-      { id: 'b-pillar-nw', x: -16, z: -13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
-      { id: 'b-pillar-ne', x: 16, z: -13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
-      { id: 'b-pillar-sw', x: -16, z: 13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
-      { id: 'b-pillar-se', x: 16, z: 13, halfW: 3.2, halfD: 3.2, height: 4.5, kind: 'pillar' },
+      // Center Plaza around Flag B (Wide passages >= 9m so Heavy tanks pass easily!)
+      { id: 'b-berm-n', x: 0, z: -19, halfW: 6.5, halfD: 1.8, height: 1.3, kind: 'low-cover' },
+      { id: 'b-berm-s', x: 0, z: 19, halfW: 6.5, halfD: 1.8, height: 1.3, kind: 'low-cover' },
+      { id: 'b-pillar-nw', x: -21, z: -15, halfW: 2.6, halfD: 2.6, height: 4.5, kind: 'pillar' },
+      { id: 'b-pillar-ne', x: 21, z: -15, halfW: 2.6, halfD: 2.6, height: 4.5, kind: 'pillar' },
+      { id: 'b-pillar-sw', x: -21, z: 15, halfW: 2.6, halfD: 2.6, height: 4.5, kind: 'pillar' },
+      { id: 'b-pillar-se', x: 21, z: 15, halfW: 2.6, halfD: 2.6, height: 4.5, kind: 'pillar' },
 
       // East Flank Pass around Flag C (Fast Light & Medium duels)
-      { id: 'c-cover-in', x: 31, z: 0, halfW: 2.5, halfD: 9, height: 4.0, kind: 'bunker' },
+      { id: 'c-cover-in', x: 35, z: 0, halfW: 2.4, halfD: 8, height: 4.0, kind: 'bunker' },
       { id: 'c-pillar-n', x: 54, z: -18, halfW: 4.5, halfD: 4.5, height: 3.4, kind: 'pillar' },
       { id: 'c-pillar-s', x: 54, z: 18, halfW: 4.5, halfD: 4.5, height: 3.4, kind: 'pillar' },
 

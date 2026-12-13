@@ -389,6 +389,13 @@ export function App(): React.ReactElement {
             sceneRef.current?.applyServerState(msg.tanks, msg.projectiles, msg.flags, msg.events);
             const myId = playerIdRef.current;
             const me = msg.tanks.find((t: TankState) => t.id === myId);
+            if (me && activeRoomRef.current && me.team !== activeRoomRef.current.team) {
+              setActiveRoom((prev) => (prev ? { ...prev, team: me.team } : null));
+              pushCombatFeed(
+                `⚖️ AUTO-BALANCEO: Ahora combatís para ${teamLabel(me.team)}`,
+                '#facc15'
+              );
+            }
             const nowHud = performance.now();
             // Always update HUD immediately on status/alive transitions; otherwise cap React HUD renders at 10 Hz
             if (
@@ -523,7 +530,7 @@ export function App(): React.ReactElement {
       scene.dispose();
       sceneRef.current = null;
     };
-  }, [activeRoom, playerId]);
+  }, [activeRoom?.roomId, activeRoom?.mapId, playerId]);
 
   const handleAuthSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -560,6 +567,7 @@ export function App(): React.ReactElement {
     setActiveRoom(null);
     setIsAdmin(false);
     setAdminOpen(false);
+    setLobbyTab('garage');
     setSession(null);
   };
 
@@ -1542,16 +1550,18 @@ export function App(): React.ReactElement {
             >
               🏆 Tabla de Posiciones
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLobbyTab('analytics');
-                void fetchAnalytics();
-              }}
-              style={lobbyTab === 'analytics' ? styles.navActive : styles.navBtn}
-            >
-              ☁️ Telemetría AWS
-            </button>
+            {effectiveAdminLobby && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLobbyTab('analytics');
+                  void fetchAnalytics();
+                }}
+                style={lobbyTab === 'analytics' ? styles.navActive : styles.navBtn}
+              >
+                ☁️ Telemetría AWS
+              </button>
+            )}
             {effectiveAdminLobby && (
               <button
                 type="button"
@@ -1776,6 +1786,50 @@ export function App(): React.ReactElement {
                   Completar con Bots IA (sin bots espera mínimo 1 jugador por bando)
                 </label>
 
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: 12,
+                    color: '#cbd5e1',
+                    marginBottom: 10,
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.75)',
+                    border: `1px solid ${previewTeam === 'axis' ? '#b91c1c' : '#4d7c0f'}`,
+                  }}
+                >
+                  <span>
+                    Bando elegido:{' '}
+                    <strong style={{ color: teamColor(previewTeam) }}>{teamLabel(previewTeam)}</strong>
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTeam('axis')}
+                      style={{
+                        ...(previewTeam === 'axis' ? styles.axisBtnActive : styles.smallBtn),
+                        padding: '3px 8px',
+                        fontSize: 11,
+                      }}
+                    >
+                      EJE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTeam('allies')}
+                      style={{
+                        ...(previewTeam === 'allies' ? styles.alliesBtnActive : styles.smallBtn),
+                        padding: '3px 8px',
+                        fontSize: 11,
+                      }}
+                    >
+                      ALIADOS
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   disabled={!wsConnected}
@@ -1787,12 +1841,13 @@ export function App(): React.ReactElement {
                       gameType: newGameType,
                       mapId: newGameType === 'capture' ? 'flag_valley' : 'fortress',
                       fillBots,
+                      preferredTeam: previewTeam,
                       callsign: session.callsign,
                     })
                   }
                   style={{ ...styles.battleBtn, width: '100%' }}
                 >
-                  ¡A LA BATALLA!
+                  ¡A LA BATALLA ({teamLabel(previewTeam)})!
                 </button>
               </div>
 
@@ -1834,6 +1889,7 @@ export function App(): React.ReactElement {
                             wsRef.current?.send({
                               type: 'join_room',
                               roomId: r.roomId,
+                              preferredTeam: previewTeam,
                               callsign: session.callsign,
                             })
                           }
@@ -1865,8 +1921,8 @@ export function App(): React.ReactElement {
           />
         )}
 
-        {/* TAB 3: AWS TELEMETRY & FINOPS */}
-        {lobbyTab === 'analytics' && (
+        {/* TAB 3: AWS TELEMETRY & FINOPS (Admin-only visibility!) */}
+        {lobbyTab === 'analytics' && effectiveAdminLobby && (
           <div style={styles.section}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
