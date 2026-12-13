@@ -162,7 +162,13 @@ server.on('upgrade', async (req, socket, head) => {
       }
       const payload = await jwtVerifier.verify(token);
       playerId = payload.sub;
-      email = String(payload.email || email);
+      const jwtEmail =
+        typeof payload.email === 'string' && payload.email.trim()
+          ? payload.email.trim().toLowerCase()
+          : typeof payload['cognito:username'] === 'string' && payload['cognito:username'].includes('@')
+            ? payload['cognito:username'].trim().toLowerCase()
+            : '';
+      email = jwtEmail || email;
       callsign = String(
         payload['preferred_username'] ||
           url.searchParams.get('callsign') ||
@@ -224,12 +230,20 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
   socketByPlayerId.set(ctx.playerId, ws);
   roomManager.addLobbyListener(ws);
 
+  const adminFlag = isAdminEmail(ctx.email);
+  logEvent('INFO', 'ws_connected', {
+    playerId: ctx.playerId,
+    email: ctx.email,
+    callsign: ctx.callsign,
+    isAdmin: adminFlag,
+  });
+
   send(ws, {
     type: 'welcome',
     playerId: ctx.playerId,
     email: ctx.email,
     callsign: ctx.callsign,
-    isAdmin: isAdminEmail(ctx.email),
+    isAdmin: adminFlag,
     balanceConfig: getBalanceConfig(),
     rooms: roomManager.listRooms(),
   });

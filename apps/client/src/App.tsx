@@ -450,9 +450,12 @@ export function App(): React.ReactElement {
             void fetchLeaderboard();
             void fetchAnalytics();
             break;
-          case 'pong':
-            setPingMs(Math.round(performance.now() - msg.clientTime));
+          case 'pong': {
+            const rtt = Math.round(performance.now() - msg.clientTime);
+            setPingMs(rtt);
+            sceneRef.current?.setPingMs(rtt);
             break;
+          }
           case 'error':
             setWsError(msg.message);
             break;
@@ -527,6 +530,8 @@ export function App(): React.ReactElement {
   const handleLogout = (): void => {
     if (config) signOut(config);
     setActiveRoom(null);
+    setIsAdmin(false);
+    setAdminOpen(false);
     setSession(null);
   };
 
@@ -780,6 +785,10 @@ export function App(): React.ReactElement {
     }
 
     const mobileHud = isTouchDevice || isCompact;
+    const effectiveAdmin =
+      isAdmin ||
+      session.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
+      balanceConfig.adminEmails.includes(session.email.trim().toLowerCase());
     const immobilized = hud.modules.tracks === 'broken' || hud.modules.engine === 'broken';
     const toggleFullscreen = (): void => {
       if (!document.fullscreenElement) {
@@ -981,7 +990,7 @@ export function App(): React.ReactElement {
                 ⛶
               </button>
             )}
-            {isAdmin && (
+            {effectiveAdmin && (
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
@@ -1420,7 +1429,7 @@ export function App(): React.ReactElement {
           </div>
         )}
 
-        {isAdmin && adminOpen && (
+        {effectiveAdmin && adminOpen && (
           <AdminModal
             config={balanceConfig}
             notice={adminNotice}
@@ -1436,6 +1445,11 @@ export function App(): React.ReactElement {
   // =========================================================================
   // 3. WoTB-STYLE GARAGE LOBBY, LEADERBOARD & AWS TELEMETRY
   // =========================================================================
+  const effectiveAdminLobby =
+    isAdmin ||
+    session.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
+    balanceConfig.adminEmails.includes(session.email.trim().toLowerCase());
+
   const previewSpec = getEffectiveTankSpec(previewClass, balanceConfig);
   const previewUnitName = previewTeam === 'axis' ? previewSpec.axisName : previewSpec.alliesName;
 
@@ -1459,7 +1473,11 @@ export function App(): React.ReactElement {
               <span style={styles.brandBadge}>WUNDERWAFFE BLITZ 3D</span>
             </div>
             <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-              Comandante: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email}) ·{' '}
+              Comandante: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email})
+              {effectiveAdminLobby && (
+                <span style={{ color: '#facc15', fontWeight: 800, marginLeft: 6 }}>👑 ADMIN</span>
+              )}{' '}
+              ·{' '}
               <span style={{ color: wsConnected ? '#4ade80' : '#f87171', fontWeight: 700 }}>
                 {wsConnected ? `● Servidor Online (${pingMs} ms)` : '○ Conectando...'}
               </span>
@@ -1494,7 +1512,7 @@ export function App(): React.ReactElement {
             >
               ☁️ Telemetría AWS
             </button>
-            {isAdmin && (
+            {effectiveAdminLobby && (
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
@@ -1821,7 +1839,7 @@ export function App(): React.ReactElement {
         )}
       </div>
 
-      {isAdmin && adminOpen && (
+      {effectiveAdminLobby && adminOpen && (
         <AdminModal
           config={balanceConfig}
           notice={adminNotice}

@@ -6,6 +6,8 @@ import {
   TANK_CLASSES,
   clamp,
   getEffectiveTankSpec,
+  normalizeAngle,
+  stepTankMotion,
   type FlagState,
   type GameBalanceConfig,
   type HitEvent,
@@ -74,9 +76,18 @@ interface TankVisual {
   targetBodyYaw: number;
   targetTurretYaw: number;
   targetBarrelPitch: number;
+  extrapAge: number;
   modules: TankModules;
   alive: boolean;
   wreckTimer: number;
+}
+
+interface ProjectileVisual {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  gravity: number;
 }
 
 interface FlagVisual {
@@ -264,17 +275,29 @@ export class TankScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly raycaster = new THREE.Raycaster();
   private readonly worldColliders: THREE.Object3D[] = [];
+  private readonly obstacleColliders: THREE.Object3D[] = [];
   private readonly smokeStacks: Array<{ x: number; y: number; z: number }> = [];
 
   private readonly tanks = new Map<string, TankVisual>();
   private readonly flagVisuals = new Map<string, FlagVisual>();
-  private readonly projectiles = new Map<string, THREE.Mesh>();
+  private readonly projectiles = new Map<string, ProjectileVisual>();
   private readonly seenProjectileIds = new Set<string>();
   private readonly particles: ParticleEffect[] = [];
   private readonly particleGeo = new THREE.SphereGeometry(1, 7, 7);
   private readonly shellGeo = new THREE.CapsuleGeometry(0.13, 1.15, 4, 8);
   private readonly rocketGeo = new THREE.CapsuleGeometry(0.18, 1.25, 4, 8);
   private lastTelemetryAt = 0;
+  private rttMs = 150;
+  private currentCamDist = 11.8;
+  private readonly selfPred = {
+    initialized: false,
+    x: 0,
+    z: 0,
+    speed: 0,
+    bodyYaw: 0,
+    turretYaw: 0,
+    barrelPitch: 0,
+  };
 
   private readonly keys = new Set<string>();
   private interactiveMode = false;
@@ -384,6 +407,12 @@ export class TankScene {
 
   public setBalanceConfig(cfg: GameBalanceConfig): void {
     this.balanceConfig = cfg;
+  }
+
+  public setPingMs(ms: number): void {
+    if (Number.isFinite(ms) && ms >= 0) {
+      this.rttMs = clamp(ms, 0, 500);
+    }
   }
 
   public setTouchDrive(throttle: number, turn: number): void {
@@ -530,6 +559,7 @@ export class TankScene {
       wall.castShadow = true;
       this.scene.add(wall);
       this.worldColliders.push(wall);
+      this.obstacleColliders.push(wall);
     }
 
     // Detailed War-Torn European Ruins, Bunkers & Sandbag Emplacements (100% aligned with server bounds!)
@@ -554,6 +584,7 @@ export class TankScene {
         core.receiveShadow = true;
         group.add(core);
         this.worldColliders.push(core);
+        this.obstacleColliders.push(core);
 
         // Stone foundation plinth
         const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.25, 0.7, d + 0.25), concreteMat);
@@ -645,6 +676,7 @@ export class TankScene {
         core.receiveShadow = true;
         group.add(core);
         this.worldColliders.push(core);
+        this.obstacleColliders.push(core);
 
         const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.55, d * 0.88), concreteMat);
         cap.position.y = h + 0.24;
@@ -658,6 +690,7 @@ export class TankScene {
         core.receiveShadow = true;
         group.add(core);
         this.worldColliders.push(core);
+        this.obstacleColliders.push(core);
 
         const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.42, d + 0.35), trimMat);
         cap.position.y = h + 0.18;
@@ -920,6 +953,20 @@ export class TankScene {
       vis.targetBodyYaw = ts.bodyYaw;
       vis.targetTurretYaw = ts.turretYaw;
       vis.targetBarrelPitch = ts.barrelPitch;
+      vis.extrapAge = 0;
+
+      if (isSelf) {
+        const snapDist = Math.hypot(ts.x - this.selfPred.x, ts.z - this.selfPred.z);
+        if (!this.selfPred.initialized || (!vis.alive && ts.alive) || snapDist > 6.5) {
+          this.selfPred.initialized = true;
+          this.selfPred.x = ts.x;
+          this.selfPred.z = ts.z;
+          this.selfPred.speed = ts.speed;
+          this.selfPred.bodyYaw = ts.bodyYaw;
+          this.selfPred.turretYaw = ts.turretYaw;
+          this.selfPred.barrelPitch = ts.barrelPitch;
+        }
+      }
 
       if (ts.alive && ts.modules.tracks === 'broken') {
         vis.trackMaterial.emissive.setHex(0x991b1b);
@@ -964,10 +1011,10 @@ export class TankScene {
     const activeProjIds = new Set<string>();
     for (const p of projStates) {
       activeProjIds.add(p.id);
-      let mesh = this.projectiles.get(p.id);
-      if (!mesh) {
+      let pv = this.projectiles.get(p.id);
+      if (!pv) {
         const isRocket = p.kind === 'rocket';
-        mesh = new THREE.Mesh(
+        const mesh = new THREE.Mesh(
           isRocket ? this.rocketGeo : this.shellGeo,
           new THREE.MeshBasicMaterial({
             color: p.bounced
@@ -979,8 +1026,10 @@ export class TankScene {
                   : 0xfdba74,
           })
         );
+        mesh.position.set(p.x, p.y, p.z);
         this.scene.add(mesh);
-        this.projectiles.set(p.id, mesh);
+        pv = { mesh, vx: p.vx, vy: p.vy, vz: p.vz, gravity: p.gravity };
+        this.projectiles.set(p.id, pv);
 
         if (!this.seenProjectileIds.has(p.id)) {
           this.seenProjectileIds.add(p.id);
@@ -1011,26 +1060,32 @@ export class TankScene {
           this.spawnBurst(p.x, p.y, p.z, 0xf97316, 0.7, 0.16, 4, 2);
           this.spawnBurst(p.x, p.y, p.z, 0xd6d3d1, 0.8, 0.72, 5, -1.6);
         }
+      } else {
+        // Reconcile smoothly toward authoritative shell position while keeping 60 FPS motion
+        pv.mesh.position.lerp(new THREE.Vector3(p.x, p.y, p.z), 0.55);
+        pv.vx = p.vx;
+        pv.vy = p.vy;
+        pv.vz = p.vz;
+        pv.gravity = p.gravity;
       }
 
-      mesh.position.set(p.x, p.y, p.z);
       const vel = new THREE.Vector3(p.vx, p.vy, p.vz);
       if (vel.lengthSq() > 0.01) {
-        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vel.normalize());
+        pv.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vel.normalize());
       }
       // Thick white smoke trail behind rockets (signature look from reference photo!)
       if (p.kind === 'rocket') {
         this.spawnBurst(p.x, p.y, p.z, 0xe7e5e4, 0.42, 0.55, 1, -0.8);
       }
       if (p.bounced) {
-        (mesh.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
+        (pv.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
       }
     }
 
-    for (const [id, mesh] of this.projectiles.entries()) {
+    for (const [id, pv] of this.projectiles.entries()) {
       if (!activeProjIds.has(id)) {
-        this.scene.remove(mesh);
-        (mesh.material as THREE.Material).dispose();
+        this.scene.remove(pv.mesh);
+        (pv.mesh.material as THREE.Material).dispose();
         this.projectiles.delete(id);
       }
     }
@@ -1121,8 +1176,8 @@ export class TankScene {
     this.particleGeo.dispose();
     this.shellGeo.dispose();
     this.rocketGeo.dispose();
-    for (const mesh of this.projectiles.values()) {
-      (mesh.material as THREE.Material).dispose();
+    for (const pv of this.projectiles.values()) {
+      (pv.mesh.material as THREE.Material).dispose();
     }
     this.projectiles.clear();
     this.renderer.dispose();
@@ -1258,6 +1313,7 @@ export class TankScene {
       targetBodyYaw: 0,
       targetTurretYaw: 0,
       targetBarrelPitch: 0,
+      extrapAge: 0,
       modules: {
         tracks: 'ok',
         engine: 'ok',
@@ -1494,7 +1550,7 @@ export class TankScene {
     };
   }
 
-  private updateCameraAndAim(selfVis: TankVisual): void {
+  private updateCameraAndAim(selfVis: TankVisual, dt: number): void {
     const tx = selfVis.root.position.x;
     const tz = selfVis.root.position.z;
     const muzzleH = TANK_CLASSES[selfVis.tankClass].muzzleHeight;
@@ -1522,30 +1578,35 @@ export class TankScene {
     } else {
       // Grounded WoTB-style 3rd-person camera right over the turret (lower, heavier feel!)
       const desiredDist = selfVis.tankClass === 'heavy' ? this.cameraDistance + 2.0 : this.cameraDistance;
-      const horizDist = Math.cos(this.cameraPitch) * desiredDist;
       const pivotY = muzzleH + 0.72;
-      let camX = tx - Math.sin(this.cameraYaw) * horizDist + shakeX;
-      let camY = Math.max(1.9, pivotY + Math.sin(this.cameraPitch) * desiredDist + shakeY);
-      let camZ = tz - Math.cos(this.cameraYaw) * horizDist;
+      const horizFull = Math.cos(this.cameraPitch) * desiredDist;
+      const fullX = tx - Math.sin(this.cameraYaw) * horizFull;
+      const fullY = Math.max(1.9, pivotY + Math.sin(this.cameraPitch) * desiredDist);
+      const fullZ = tz - Math.cos(this.cameraYaw) * horizFull;
 
-      // Prevent nearby walls from blocking the camera behind the tank
+      // Smooth camera pull-in ONLY against solid walls/bunkers (never the ground floor!)
+      let targetDist = desiredDist;
       const pivotPos = new THREE.Vector3(tx, pivotY, tz);
-      const camVec = new THREE.Vector3(camX - tx, camY - pivotY, camZ - tz);
+      const camVec = new THREE.Vector3(fullX - tx, fullY - pivotY, fullZ - tz);
       const camLen = camVec.length();
-      if (camLen > 0.5) {
+      if (camLen > 0.5 && this.obstacleColliders.length > 0) {
         this.raycaster.set(pivotPos, camVec.clone().divideScalar(camLen));
         this.raycaster.far = camLen;
-        const camBlockHits = this.raycaster.intersectObjects(this.worldColliders, false);
+        const camBlockHits = this.raycaster.intersectObjects(this.obstacleColliders, false);
         const blocker = camBlockHits.find((h) => h.distance > 1.2 && h.distance < camLen);
         if (blocker) {
-          const safeDist = Math.max(3.2, blocker.distance - 0.65);
-          const scale = safeDist / camLen;
-          camX = tx + camVec.x * scale;
-          camY = Math.max(1.85, pivotY + camVec.y * scale);
-          camZ = tz + camVec.z * scale;
+          targetDist = Math.max(3.6, blocker.distance - 0.7);
         }
         this.raycaster.far = Infinity;
       }
+
+      const camSmooth = 1 - Math.exp(-(targetDist < this.currentCamDist ? 18 : 10) * dt);
+      this.currentCamDist += (targetDist - this.currentCamDist) * camSmooth;
+
+      const scale = camLen > 0.01 ? this.currentCamDist / camLen : 1;
+      const camX = tx + camVec.x * scale + shakeX;
+      const camY = Math.max(1.85, pivotY + camVec.y * scale + shakeY);
+      const camZ = tz + camVec.z * scale;
 
       this.camera.position.set(camX, camY, camZ);
       const lookAheadDist = 42;
@@ -1714,8 +1775,19 @@ export class TankScene {
       this.cameraShake = Math.max(0, this.cameraShake - dt * 2.4);
     }
 
-    const smooth = 1 - Math.exp(-22 * dt);
+    const remoteSmooth = 1 - Math.exp(-10.5 * dt);
     const spawnFxTick = this.fxTimer > 0.16;
+
+    // Live local controls for zero-latency 60 FPS client-side prediction on own tank!
+    const kbThrottle =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const kbTurn =
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) -
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
+    const liveThrottle = Math.abs(this.touchThrottle) > 0.05 ? this.touchThrottle : kbThrottle;
+    const liveTurn = Math.abs(this.touchTurn) > 0.05 ? this.touchTurn : kbTurn;
+    const halfRttSec = clamp(this.rttMs / 2000, 0, 0.14);
 
     // Gentle distant smoke columns rising from bombed-out ruins
     if (spawnFxTick && Math.random() < 0.35 && this.smokeStacks.length > 0) {
@@ -1738,15 +1810,77 @@ export class TankScene {
         continue;
       }
 
-      vis.root.position.lerp(vis.targetPos, smooth);
-      vis.root.rotation.y = this.lerpAngle(vis.root.rotation.y, vis.targetBodyYaw, smooth);
-      const localTurretTarget = vis.targetTurretYaw - vis.root.rotation.y;
-      vis.turretPivot.rotation.y = this.lerpAngle(
-        vis.turretPivot.rotation.y,
-        localTurretTarget,
-        smooth
-      );
-      vis.barrelPivot.rotation.x += (-vis.targetBarrelPitch - vis.barrelPivot.rotation.x) * smooth;
+      if (vis.id === this.playerId && this.interactiveMode && this.selfPred.initialized) {
+        // TRUE 60 FPS Client-Side Prediction using shared physics -> silky smooth even at 200ms ping!
+        const predTank = {
+          tankClass: vis.tankClass,
+          x: this.selfPred.x,
+          z: this.selfPred.z,
+          speed: this.selfPred.speed,
+          bodyYaw: this.selfPred.bodyYaw,
+          turretYaw: this.selfPred.turretYaw,
+          barrelPitch: this.selfPred.barrelPitch,
+          modules: vis.modules,
+        };
+        stepTankMotion(
+          predTank,
+          {
+            throttle: liveThrottle,
+            turn: liveTurn,
+            turretYaw: this.desiredTurretYaw,
+            barrelPitch: this.desiredBarrelPitch,
+          },
+          dt,
+          this.map,
+          this.balanceConfig
+        );
+        this.selfPred.x = predTank.x;
+        this.selfPred.z = predTank.z;
+        this.selfPred.speed = predTank.speed;
+        this.selfPred.bodyYaw = predTank.bodyYaw;
+        this.selfPred.turretYaw = predTank.turretYaw;
+        this.selfPred.barrelPitch = predTank.barrelPitch;
+
+        // Soft latency-compensated server reconciliation (zero rubberband stutter!)
+        vis.extrapAge = Math.min(0.16, vis.extrapAge + dt);
+        const leadT = Math.min(0.22, vis.extrapAge + halfRttSec);
+        const authX = vis.targetPos.x + Math.sin(vis.targetBodyYaw) * vis.targetSpeed * leadT;
+        const authZ = vis.targetPos.z + Math.cos(vis.targetBodyYaw) * vis.targetSpeed * leadT;
+        const errDist = Math.hypot(authX - this.selfPred.x, authZ - this.selfPred.z);
+        if (errDist > 0.28) {
+          const pull = 1 - Math.exp(-(errDist > 2.2 ? 9.5 : 4.2) * dt);
+          this.selfPred.x += (authX - this.selfPred.x) * pull;
+          this.selfPred.z += (authZ - this.selfPred.z) * pull;
+        }
+        const yawErr = Math.abs(normalizeAngle(vis.targetBodyYaw - this.selfPred.bodyYaw));
+        if (Math.abs(liveTurn) < 0.05 || yawErr > 0.32) {
+          this.selfPred.bodyYaw = this.lerpAngle(
+            this.selfPred.bodyYaw,
+            vis.targetBodyYaw,
+            1 - Math.exp(-4.5 * dt)
+          );
+        }
+
+        vis.root.position.set(this.selfPred.x, 0, this.selfPred.z);
+        vis.root.rotation.y = this.selfPred.bodyYaw;
+        vis.turretPivot.rotation.y = normalizeAngle(this.selfPred.turretYaw - this.selfPred.bodyYaw);
+        vis.barrelPivot.rotation.x = -this.selfPred.barrelPitch;
+      } else {
+        // Remote tanks (and pre-match): velocity dead-reckoning + buttery smooth damping!
+        vis.extrapAge = Math.min(0.16, vis.extrapAge + dt);
+        const predX = vis.targetPos.x + Math.sin(vis.targetBodyYaw) * vis.targetSpeed * vis.extrapAge;
+        const predZ = vis.targetPos.z + Math.cos(vis.targetBodyYaw) * vis.targetSpeed * vis.extrapAge;
+        vis.root.position.x += (predX - vis.root.position.x) * remoteSmooth;
+        vis.root.position.z += (predZ - vis.root.position.z) * remoteSmooth;
+        vis.root.rotation.y = this.lerpAngle(vis.root.rotation.y, vis.targetBodyYaw, remoteSmooth);
+        const localTurretTarget = vis.targetTurretYaw - vis.root.rotation.y;
+        vis.turretPivot.rotation.y = this.lerpAngle(
+          vis.turretPivot.rotation.y,
+          localTurretTarget,
+          remoteSmooth
+        );
+        vis.barrelPivot.rotation.x += (-vis.targetBarrelPitch - vis.barrelPivot.rotation.x) * remoteSmooth;
+      }
 
       const springK = 34;
       const damp = 7.2;
@@ -1841,9 +1975,17 @@ export class TankScene {
     }
     if (spawnFxTick) this.fxTimer = 0;
 
+    // Advance projectiles smoothly at 60 FPS between 20 Hz server ticks!
+    for (const pv of this.projectiles.values()) {
+      pv.vy -= pv.gravity * dt;
+      pv.mesh.position.x += pv.vx * dt;
+      pv.mesh.position.y = Math.max(0.05, pv.mesh.position.y + pv.vy * dt);
+      pv.mesh.position.z += pv.vz * dt;
+    }
+
     const selfVis = this.tanks.get(this.playerId);
     if (selfVis) {
-      this.updateCameraAndAim(selfVis);
+      this.updateCameraAndAim(selfVis, dt);
     }
 
     for (const vis of this.tanks.values()) {
