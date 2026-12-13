@@ -2916,7 +2916,7 @@ export function App(): React.ReactElement {
                       }}
                     >
                       <span style={{ color: teamColor(p.team), fontWeight: 700 }}>
-                        {p.name} · {unit} {p.isBot ? '(IA)' : ''}
+                        {p.name} · {unit}
                       </span>
                       <span style={{ color: '#cbd5e1' }}>
                         <strong style={{ color: '#fb923c' }}>{p.damageDealt} DMG</strong> · {p.kills}K/{p.deaths}D ·{' '}
