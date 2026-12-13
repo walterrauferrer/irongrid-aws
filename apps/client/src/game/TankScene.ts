@@ -21,6 +21,7 @@ import {
   type Team,
 } from '@irongrid/shared';
 import { mergeStaticGroupByMaterial } from './meshMerge';
+import { reportClientError } from './errorTelemetry';
 import {
   createBattlefieldEnvMap,
   getBattlefieldGroundPbr,
@@ -268,6 +269,7 @@ export class TankScene {
   private readonly onInput: (input: PlayerInput) => void;
   private readonly onTelemetry: (tel: ReticleTelemetry) => void;
   private readonly onReticleMove?: (xPct: number, yPct: number, visible: boolean) => void;
+  private readonly onWebglContextChange?: (lost: boolean) => void;
   private balanceConfig: GameBalanceConfig | undefined;
 
   private readonly scene = new THREE.Scene();
@@ -342,7 +344,8 @@ export class TankScene {
     onInput: (input: PlayerInput) => void,
     onTelemetry: (tel: ReticleTelemetry) => void,
     balanceConfig?: GameBalanceConfig,
-    onReticleMove?: (xPct: number, yPct: number, visible: boolean) => void
+    onReticleMove?: (xPct: number, yPct: number, visible: boolean) => void,
+    onWebglContextChange?: (lost: boolean) => void
   ) {
     this.container = container;
     this.playerId = playerId;
@@ -351,6 +354,7 @@ export class TankScene {
     this.onInput = onInput;
     this.onTelemetry = onTelemetry;
     this.onReticleMove = onReticleMove;
+    this.onWebglContextChange = onWebglContextChange;
     this.balanceConfig = balanceConfig;
 
     const isValley = mapId === 'flag_valley';
@@ -1168,6 +1172,8 @@ export class TankScene {
     this.renderer.domElement.removeEventListener('touchmove', this.handleTouchMove);
     this.renderer.domElement.removeEventListener('touchend', this.handleTouchEnd);
     this.renderer.domElement.removeEventListener('touchcancel', this.handleTouchEnd);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleWebglLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleWebglRestored);
     for (const p of this.particles) {
       this.scene.remove(p.mesh);
       (p.mesh.material as THREE.Material).dispose();
@@ -1344,7 +1350,22 @@ export class TankScene {
     this.renderer.domElement.addEventListener('touchmove', this.handleTouchMove, { passive: false });
     this.renderer.domElement.addEventListener('touchend', this.handleTouchEnd, { passive: true });
     this.renderer.domElement.addEventListener('touchcancel', this.handleTouchEnd, { passive: true });
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleWebglLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleWebglRestored, false);
   }
+
+  private readonly handleWebglLost = (e: Event): void => {
+    e.preventDefault();
+    cancelAnimationFrame(this.rafId);
+    reportClientError('webgl_lost', 'WebGL rendering context lost on battlefield canvas');
+    this.onWebglContextChange?.(true);
+  };
+
+  private readonly handleWebglRestored = (): void => {
+    this.onWebglContextChange?.(false);
+    this.lastFrameTime = performance.now();
+    this.animate();
+  };
 
   private readonly handleTouchStart = (e: TouchEvent): void => {
     this.sound.unlock();

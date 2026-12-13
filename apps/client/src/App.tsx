@@ -28,6 +28,7 @@ import {
   type Team,
 } from '@irongrid/shared';
 import { AdminModal } from './AdminModal';
+import { ConnectionOverlay } from './ConnectionOverlay';
 import {
   confirmSignUpCode,
   loadRuntimeConfig,
@@ -42,7 +43,8 @@ import { LeaderboardPanel } from './LeaderboardPanel';
 import { MobileControls } from './MobileControls';
 import { TankDamageDiagram } from './TankDamageDiagram';
 import { TankGaragePreview } from './TankGaragePreview';
-import { GameWsClient } from './game/wsClient';
+import { reportClientError } from './game/errorTelemetry';
+import { GameWsClient, type WsConnectionInfo } from './game/wsClient';
 import { SoundEngine } from './game/soundEngine';
 import { TankScene, type ReticleTelemetry } from './game/TankScene';
 
@@ -111,7 +113,14 @@ export function App(): React.ReactElement {
   const [lobbyTab, setLobbyTab] = useState<'garage' | 'leaderboard' | 'analytics'>('garage');
   const [previewTeam, setPreviewTeam] = useState<Team>('axis');
   const [previewClass, setPreviewClass] = useState<TankClass>('medium');
-  const [wsConnected, setWsConnected] = useState(false);
+  const [wsInfo, setWsInfo] = useState<WsConnectionInfo>({
+    connected: false,
+    phase: 'connecting',
+    attempt: 0,
+  });
+  const wsConnected = wsInfo.connected;
+  const [webglLost, setWebglLost] = useState(false);
+  const [apiError, setApiError] = useState('');
   const [playerId, setPlayerId] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
   const [balanceConfig, setBalanceConfig] = useState<GameBalanceConfig>(() =>
@@ -247,16 +256,20 @@ export function App(): React.ReactElement {
   const fetchLeaderboard = useCallback(
     async (m = lbMode, c = lbClass, s = lbSort): Promise<void> => {
       setLbLoading(true);
+      setApiError('');
       try {
         const res = await fetch(
           `/api/leaderboard?mode=${encodeURIComponent(m)}&tankClass=${encodeURIComponent(c)}&sort=${encodeURIComponent(s)}`
         );
-        if (res.ok) {
-          const data = (await res.json()) as { items?: LeaderboardRow[] };
-          if (Array.isArray(data.items)) setLeaderboard(data.items);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
         }
-      } catch {
-        // Optional in offline mode
+        const data = (await res.json()) as { items?: LeaderboardRow[] };
+        if (Array.isArray(data.items)) setLeaderboard(data.items);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error de red';
+        setApiError(`No se pudo cargar la tabla de posiciones (${msg}).`);
+        reportClientError('api_error', `Leaderboard fetch failed: ${msg}`);
       } finally {
         setLbLoading(false);
       }
@@ -267,11 +280,13 @@ export function App(): React.ReactElement {
   const fetchAnalytics = useCallback(async (): Promise<void> => {
     try {
       const res = await fetch('/api/analytics');
-      if (res.ok) {
-        setAnalytics((await res.json()) as AnalyticsData);
-      }
-    } catch {
-      // Optional
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setAnalytics((await res.json()) as AnalyticsData);
+      setApiError('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error de red';
+      setApiError(`Telemetría AWS temporalmente no disponible (${msg}).`);
+      reportClientError('api_error', `Analytics fetch failed: ${msg}`);
     }
   }, []);
 
@@ -461,7 +476,18 @@ export function App(): React.ReactElement {
             break;
         }
       },
-      (connected) => setWsConnected(connected)
+      (info) => {
+        setWsInfo(info);
+        // If Cognito token expired, attempt silent refresh once before showing auth_failed modal
+        if (info.phase === 'auth_failed' && config?.userPoolId) {
+          void restoreSession(config).then((refreshed) => {
+            if (refreshed && refreshed.idToken && refreshed.idToken !== session.idToken) {
+              setSession(refreshed);
+              wsRef.current?.retryNow(refreshed);
+            }
+          });
+        }
+      }
     );
 
     wsRef.current = client;
@@ -488,10 +514,12 @@ export function App(): React.ReactElement {
         if (!el) return;
         el.style.opacity = vis ? '1' : '0';
         el.style.transform = `translate3d(${xPct}vw, ${yPct}vh, 0) translate(-50%, -50%)`;
-      }
+      },
+      (lost) => setWebglLost(lost)
     );
     sceneRef.current = scene;
     return () => {
+      setWebglLost(false);
       scene.dispose();
       sceneRef.current = null;
     };
@@ -1438,6 +1466,18 @@ export function App(): React.ReactElement {
             onClose={() => setAdminOpen(false)}
           />
         )}
+
+        <ConnectionOverlay
+          wsInfo={wsInfo}
+          webglLost={webglLost}
+          inMatch
+          onRetry={() => wsRef.current?.retryNow()}
+          onLeaveMatch={() => {
+            wsRef.current?.send({ type: 'leave_room' });
+            setActiveRoom(null);
+          }}
+          onRelogin={handleLogout}
+        />
       </div>
     );
   }
@@ -1528,6 +1568,35 @@ export function App(): React.ReactElement {
         </div>
 
         {wsError && <div style={{ color: '#f87171', marginBottom: 12, fontSize: 13 }}>{wsError}</div>}
+        {apiError && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+              marginBottom: 12,
+              padding: '8px 12px',
+              borderRadius: 8,
+              background: 'rgba(185, 28, 28, 0.2)',
+              border: '1px solid #ef4444',
+              color: '#fecaca',
+              fontSize: 12,
+            }}
+          >
+            <span>⚠️ {apiError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                void fetchLeaderboard();
+                void fetchAnalytics();
+              }}
+              style={styles.smallBtn}
+            >
+              ↻ Reintentar
+            </button>
+          </div>
+        )}
 
         {/* TAB 1: GARAGE & BATTLE */}
         {lobbyTab === 'garage' && (
@@ -1848,6 +1917,15 @@ export function App(): React.ReactElement {
           onClose={() => setAdminOpen(false)}
         />
       )}
+
+      <ConnectionOverlay
+        wsInfo={wsInfo}
+        webglLost={false}
+        inMatch={false}
+        onRetry={() => wsRef.current?.retryNow()}
+        onLeaveMatch={() => setActiveRoom(null)}
+        onRelogin={handleLogout}
+      />
     </div>
   );
 }

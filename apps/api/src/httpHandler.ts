@@ -10,6 +10,15 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
 const VALID_MODES = new Set(['all', 'elimination', 'capture']);
 const VALID_CLASSES = new Set(['all', 'light', 'medium', 'heavy', 'td']);
 const VALID_SORTS = new Set(['damage', 'kills', 'winRate', 'flags', 'bounces', 'matches']);
+const VALID_CLIENT_ERROR_KINDS = new Set([
+  'react_crash',
+  'webgl_lost',
+  'js_error',
+  'unhandled_promise',
+  'ws_disconnect',
+  'api_error',
+  'chaos_test',
+]);
 
 function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
   return {
@@ -70,14 +79,51 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   const method = event.requestContext.http.method;
   const qs = event.queryStringParameters || {};
 
-  if (method === 'GET' && path.endsWith('/health')) {
-    return json(200, {
-      ok: true,
-      service: 'irongrid-api',
-      region: REGION,
-      time: new Date().toISOString(),
-    });
-  }
+  try {
+    if (method === 'GET' && path.endsWith('/health')) {
+      return json(200, {
+        ok: true,
+        service: 'irongrid-api',
+        region: REGION,
+        time: new Date().toISOString(),
+      });
+    }
+
+    if (method === 'POST' && path.endsWith('/client-error')) {
+      const rawBody = event.body || '';
+      if (rawBody.length > 2048) {
+        return json(413, { error: 'Payload too large' });
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(rawBody || '{}') as Record<string, unknown>;
+      } catch {
+        return json(400, { error: 'Invalid JSON' });
+      }
+      const kind = VALID_CLIENT_ERROR_KINDS.has(String(parsed.kind || ''))
+        ? String(parsed.kind)
+        : 'js_error';
+      const message = String(parsed.message || 'Unknown client error').slice(0, 300);
+      const clientPath = String(parsed.path || '/').slice(0, 80);
+      const viewport = String(parsed.viewport || '').slice(0, 32);
+      const userAgent = String(event.headers?.['user-agent'] || '').slice(0, 140);
+
+      console.warn(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          level: 'WARN',
+          event: 'client_error',
+          kind,
+          message,
+          path: clientPath,
+          viewport,
+          online: parsed.online !== false,
+          userAgent,
+          meta: typeof parsed.meta === 'object' && parsed.meta ? parsed.meta : {},
+        })
+      );
+      return json(202, { accepted: true });
+    }
 
   if (method === 'GET' && path.endsWith('/leaderboard')) {
     const mode = VALID_MODES.has(qs.mode || '') ? String(qs.mode) : 'all';
@@ -209,5 +255,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     });
   }
 
-  return json(404, { error: 'Not found' });
+    return json(404, { error: 'Not found' });
+  } catch (err) {
+    const error = err instanceof Error ? err : new Error(String(err));
+    console.error(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        level: 'ERROR',
+        event: 'api_unhandled_error',
+        method,
+        path,
+        message: error.message,
+      })
+    );
+    return json(500, { error: 'Internal server error' });
+  }
 }

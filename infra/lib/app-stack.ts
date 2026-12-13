@@ -242,6 +242,11 @@ export class IronGridAppStack extends cdk.Stack {
       integration: apiIntegration,
     });
     httpApi.addRoutes({
+      path: '/api/client-error',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
       path: '/api/profile',
       methods: [apigwv2.HttpMethod.GET],
       integration: apiIntegration,
@@ -533,6 +538,17 @@ export class IronGridAppStack extends cdk.Stack {
     });
     consumerErrorsAlarm.addAlarmAction(snsAction);
 
+    const dlqDepthAlarm = new cloudwatch.Alarm(this, 'MatchEventsDlqAlarm', {
+      metric: matchEventsDlq.metricApproximateNumberOfMessagesVisible({
+        period: cdk.Duration.minutes(5),
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'SQS Dead-Letter Queue received >= 1 undelivered match telemetry event',
+    });
+    dlqDepthAlarm.addAlarmAction(snsAction);
+
     const opsDashboard = new cloudwatch.Dashboard(this, 'IronGridOpsDashboard', {
       dashboardName: 'IronGrid-Production-Dashboard',
     });
@@ -642,7 +658,7 @@ export class IronGridAppStack extends cdk.Stack {
       },
       {
         id: 'AwsSolutions-APIG4',
-        reason: 'GET /api/health, /api/leaderboard, and /api/analytics are intentionally public read-only endpoints; /api/profile requires Cognito JWT.',
+        reason: 'GET /api/health, /api/leaderboard, /api/analytics and rate-limited POST /api/client-error are intentionally public endpoints; /api/profile requires Cognito JWT.',
       },
       {
         id: 'AwsSolutions-ECS2',

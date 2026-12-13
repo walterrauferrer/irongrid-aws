@@ -1,5 +1,22 @@
 import type { ClientMessage, ServerMessage } from '@irongrid/shared';
 import type { AuthSession } from '../auth';
+import { reportClientError } from './errorTelemetry';
+
+export type WsConnectionPhase =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'offline'
+  | 'duplicate_session'
+  | 'rate_limited'
+  | 'auth_failed';
+
+export interface WsConnectionInfo {
+  connected: boolean;
+  phase: WsConnectionPhase;
+  attempt: number;
+  closeCode?: number;
+}
 
 export class GameWsClient {
   private ws: WebSocket | null = null;
@@ -7,21 +24,48 @@ export class GameWsClient {
   private reconnectTimer: number | null = null;
   private session: AuthSession | null = null;
   private intentionalClose = false;
+  private everConnected = false;
   private reconnectAttempt = 0;
 
   private readonly onMessage: (msg: ServerMessage) => void;
-  private readonly onStatus: (connected: boolean) => void;
+  private readonly onStatus: (info: WsConnectionInfo) => void;
+
+  private readonly handleOnline = (): void => {
+    if (this.session && !this.intentionalClose && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+      this.reconnectAttempt = 0;
+      this.openSocket();
+    }
+  };
+
+  private readonly handleOffline = (): void => {
+    this.onStatus({ connected: false, phase: 'offline', attempt: this.reconnectAttempt });
+  };
 
   constructor(
     onMessage: (msg: ServerMessage) => void,
-    onStatus: (connected: boolean) => void
+    onStatus: (info: WsConnectionInfo) => void
   ) {
     this.onMessage = onMessage;
     this.onStatus = onStatus;
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleOnline);
+      window.addEventListener('offline', this.handleOffline);
+    }
   }
 
   public connect(session: AuthSession): void {
     this.session = session;
+    this.intentionalClose = false;
+    this.everConnected = false;
+    this.reconnectAttempt = 0;
+    this.openSocket();
+  }
+
+  public retryNow(updatedSession?: AuthSession): void {
+    if (updatedSession) {
+      this.session = updatedSession;
+    }
+    if (!this.session) return;
     this.intentionalClose = false;
     this.reconnectAttempt = 0;
     this.openSocket();
@@ -30,6 +74,17 @@ export class GameWsClient {
   private openSocket(): void {
     if (!this.session) return;
     this.cleanupSocketOnly();
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.onStatus({ connected: false, phase: 'offline', attempt: this.reconnectAttempt });
+      return;
+    }
+
+    this.onStatus({
+      connected: false,
+      phase: this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting',
+      attempt: this.reconnectAttempt,
+    });
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams();
@@ -52,8 +107,9 @@ export class GameWsClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      this.everConnected = true;
       this.reconnectAttempt = 0;
-      this.onStatus(true);
+      this.onStatus({ connected: true, phase: 'connected', attempt: 0 });
       this.send({ type: 'list_rooms' });
       this.pingTimer = window.setInterval(() => {
         this.send({ type: 'ping', clientTime: performance.now() });
@@ -70,23 +126,68 @@ export class GameWsClient {
     };
 
     ws.onerror = () => {
-      // onclose will handle cleanup and auto-reconnect
+      // onclose handles state transitions and auto-reconnect
     };
 
     ws.onclose = (ev) => {
-      this.onStatus(false);
       if (this.pingTimer !== null) {
         clearInterval(this.pingTimer);
         this.pingTimer = null;
       }
-      if (ev.code === 4001 || ev.code === 4008) {
+
+      if (ev.code === 4001) {
         this.intentionalClose = true;
+        this.onStatus({ connected: false, phase: 'duplicate_session', attempt: 0, closeCode: 4001 });
+        return;
       }
-      if (!this.intentionalClose && this.session) {
-        const delayMs = Math.min(5000, 750 * Math.pow(1.6, this.reconnectAttempt));
-        this.reconnectAttempt++;
-        this.reconnectTimer = window.setTimeout(() => this.openSocket(), delayMs);
+
+      if (ev.code === 4008) {
+        this.intentionalClose = true;
+        reportClientError('ws_disconnect', 'WebSocket rate limit exceeded (4008)', { code: 4008 });
+        this.onStatus({ connected: false, phase: 'rate_limited', attempt: 0, closeCode: 4008 });
+        return;
       }
+
+      if (this.intentionalClose || !this.session) {
+        this.onStatus({ connected: false, phase: 'reconnecting', attempt: 0, closeCode: ev.code });
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        this.onStatus({ connected: false, phase: 'offline', attempt: this.reconnectAttempt, closeCode: ev.code });
+        return;
+      }
+
+      // If Cognito auth repeatedly fails before ever connecting, signal auth_failed so UI can refresh token
+      if (!this.everConnected && this.session.mode === 'cognito' && this.reconnectAttempt >= 2) {
+        reportClientError('ws_disconnect', 'WS failed to connect after Cognito retries', {
+          code: ev.code,
+          attempts: this.reconnectAttempt,
+        });
+        this.onStatus({
+          connected: false,
+          phase: 'auth_failed',
+          attempt: this.reconnectAttempt,
+          closeCode: ev.code,
+        });
+        return;
+      }
+
+      this.reconnectAttempt++;
+      if (this.reconnectAttempt === 3) {
+        reportClientError('ws_disconnect', `WebSocket dropped (code ${ev.code}) after 3 reconnect tries`, {
+          code: ev.code,
+        });
+      }
+      this.onStatus({
+        connected: false,
+        phase: 'reconnecting',
+        attempt: this.reconnectAttempt,
+        closeCode: ev.code,
+      });
+
+      const delayMs = Math.min(5000, 750 * Math.pow(1.6, this.reconnectAttempt - 1));
+      this.reconnectTimer = window.setTimeout(() => this.openSocket(), delayMs);
     };
   }
 
@@ -122,6 +223,10 @@ export class GameWsClient {
   public disconnect(): void {
     this.intentionalClose = true;
     this.session = null;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline);
+      window.removeEventListener('offline', this.handleOffline);
+    }
     this.cleanupSocketOnly();
   }
 }
