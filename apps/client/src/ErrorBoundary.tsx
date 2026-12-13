@@ -59,7 +59,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           }}
         >
           <div style={{ fontSize: 12, fontWeight: 800, color: '#f87171', letterSpacing: 1 }}>
-            ⚠️ RECUPERACIÓN AUTOMÁTICA · IRONBLITZ
+            RECUPERACIÓN AUTOMÁTICA · PROTOBLITZ
           </div>
           <h1 style={{ margin: '8px 0 10px', fontSize: 22 }}>Ocurrió un error inesperado</h1>
           <p style={{ margin: '0 0 14px', fontSize: 13, color: '#cbd5e1', lineHeight: 1.5 }}>

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import type { GameType, MapId, RoomMode, RoomSummary, ServerMessage, Team } from '@irongrid/shared';
+import { MAPS, type GameType, type MapId, type RoomMode, type RoomSummary, type ServerMessage, type Team } from '@irongrid/shared';
 import { GameRoom, type ConnectedPlayer } from './gameRoom.js';
 
 const MAX_ROOMS_PER_NODE = 20;
@@ -66,8 +66,13 @@ export class RoomManager {
 
     const mode: RoomMode = options?.mode ?? '2v2';
     const gameType: GameType = options?.gameType ?? 'capture';
+    const requestedMap = options?.mapId;
     const mapId: MapId =
-      options?.mapId ?? (gameType === 'capture' ? 'flag_valley' : 'fortress');
+      requestedMap && MAPS[requestedMap] && MAPS[requestedMap].gameType === gameType
+        ? requestedMap
+        : gameType === 'capture'
+          ? 'flag_valley'
+          : 'fortress';
     const fillBots = options?.fillBots ?? true;
     const roomId = `room-${crypto.randomBytes(3).toString('hex')}`;
     const cleanName = (

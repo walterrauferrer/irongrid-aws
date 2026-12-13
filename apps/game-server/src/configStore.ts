@@ -7,6 +7,7 @@ import {
   clamp,
   createDefaultBalanceConfig,
   type GameBalanceConfig,
+  type RocketBalance,
   type TankClass,
   type TankClassBalance,
 } from '@irongrid/shared';
@@ -47,12 +48,33 @@ function sanitizeClassBalance(
   };
 }
 
+function sanitizeRocketBalance(
+  incoming: Partial<RocketBalance> | undefined,
+  fallback: RocketBalance
+): RocketBalance {
+  const num = (v: unknown, def: number, min: number, max: number): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(n, min, max) : def;
+  };
+  return {
+    count: Math.round(num(incoming?.count, fallback.count, 1, 12)),
+    salvoInterval: Number(num(incoming?.salvoInterval, fallback.salvoInterval, 0.05, 0.6).toFixed(2)),
+    cooldownSeconds: Number(num(incoming?.cooldownSeconds, fallback.cooldownSeconds, 3, 45).toFixed(1)),
+    speed: Number(num(incoming?.speed, fallback.speed, 20, 130).toFixed(1)),
+    gravity: Number(num(incoming?.gravity, fallback.gravity, 0.5, 20).toFixed(1)),
+    damage: Math.round(num(incoming?.damage, fallback.damage, 5, 150)),
+    penetrationMm: Math.round(num(incoming?.penetrationMm, fallback.penetrationMm, 20, 260)),
+    spreadRad: Number(num(incoming?.spreadRad, fallback.spreadRad, 0.01, 0.25).toFixed(3)),
+  };
+}
+
 function sanitizeConfig(raw: Partial<GameBalanceConfig> | undefined): GameBalanceConfig {
   const defaults = createDefaultBalanceConfig();
   const classes = {} as Record<TankClass, TankClassBalance>;
   for (const cid of ['light', 'medium', 'heavy', 'td'] as const) {
     classes[cid] = sanitizeClassBalance(raw?.classes?.[cid], defaults.classes[cid]);
   }
+  const rockets = sanitizeRocketBalance(raw?.rockets, defaults.rockets);
 
   const emailSet = new Set<string>([SUPER_ADMIN_EMAIL]);
   if (Array.isArray(raw?.adminEmails)) {
@@ -66,6 +88,7 @@ function sanitizeConfig(raw: Partial<GameBalanceConfig> | undefined): GameBalanc
 
   return {
     classes,
+    rockets,
     adminEmails: [...emailSet],
   };
 }

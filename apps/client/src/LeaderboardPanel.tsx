@@ -6,6 +6,7 @@ import {
   type LeaderboardRow,
   type LeaderboardSortBy,
 } from '@irongrid/shared';
+import { IconTrophy } from './TacticalIcons';
 
 interface LeaderboardPanelProps {
   rows: LeaderboardRow[];
@@ -21,8 +22,8 @@ interface LeaderboardPanelProps {
 
 const MODE_OPTIONS: ReadonlyArray<{ id: LeaderboardModeFilter; label: string }> = [
   { id: 'all', label: 'Todos los Modos' },
-  { id: 'capture', label: '🚩 Captura de Banderas' },
-  { id: 'elimination', label: '💥 Eliminación' },
+  { id: 'capture', label: 'Captura de Banderas' },
+  { id: 'elimination', label: 'Eliminación' },
 ];
 
 const CLASS_OPTIONS: ReadonlyArray<{ id: LeaderboardClassFilter; label: string }> = [
@@ -57,8 +58,8 @@ export function LeaderboardPanel({
     <div style={st.wrap}>
       <div style={st.topBar}>
         <div>
-          <h2 style={{ margin: 0, fontSize: 20, letterSpacing: 0.4 }}>
-            🏆 Tabla de Posiciones — Comando Wunderwaffe
+          <h2 style={{ margin: 0, fontSize: 20, letterSpacing: 0.6, display: 'flex', alignItems: 'center', gap: 8, fontFamily: "'Chakra Petch', sans-serif" }}>
+            <IconTrophy size={19} color="#f59e0b" /> Tabla de Posiciones — ProtoBlitz
           </h2>
           <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
             Estadísticas autoritativas en Amazon DynamoDB filtrables por modo de juego y clase de tanque

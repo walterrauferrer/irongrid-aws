@@ -56,7 +56,7 @@ export function ConnectionOverlay({
           <div style={{ ...st.tag, color: '#fbbf24' }}>⚠️ SESIÓN DUPLICADA (4001)</div>
           <h2 style={st.title}>Tu cuenta se abrió en otra pestaña o dispositivo</h2>
           <p style={st.desc}>
-            Por seguridad y protección anti-bots, IronBlitz permite 1 conexión activa por cuenta de
+            Por seguridad y protección anti-bots, ProtoBlitz permite 1 conexión activa por cuenta de
             Amazon Cognito.
           </p>
           <div style={st.actions}>

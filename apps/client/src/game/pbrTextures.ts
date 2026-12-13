@@ -265,7 +265,7 @@ export function getBattlefieldGroundPbr(mapId: MapId): PbrMaterialMaps {
   const b = bumpC.getContext('2d')!;
   const r = roughC.getContext('2d')!;
 
-  const isValley = mapId === 'flag_valley';
+  const isValley = mapId === 'flag_valley' || mapId === 'hill_73' || mapId === 'river_crossing';
 
   // Rich earthen olive-mud base (matches European Normandy/village battlefield!)
   a.fillStyle = isValley ? '#5a523c' : '#4a4742';

@@ -7,6 +7,8 @@ import {
   clamp,
   createHealthyModules,
   getEffectiveTankSpec,
+  getTerrainHeight,
+  getTerrainSlope,
   normalizeAngle,
   pointInsideObstacle,
   stepTankMotion,
@@ -316,6 +318,7 @@ export class TankScene {
   private touchThrottle = 0;
   private touchTurn = 0;
   private touchFire = false;
+  private fireQueued = false; // Latches ultra-fast taps (<50ms) so mobile & quick clicks NEVER drop shots!
   private aimTouchId: number | null = null;
   private lastTouchX = 0;
   private lastTouchY = 0;
@@ -359,7 +362,7 @@ export class TankScene {
     this.onWebglContextChange = onWebglContextChange;
     this.balanceConfig = balanceConfig;
 
-    const isValley = mapId === 'flag_valley';
+    const isValley = mapId === 'flag_valley' || mapId === 'hill_73' || mapId === 'river_crossing';
     this.scene.fog = new THREE.FogExp2(isValley ? 0xb5b7ad : 0x777e84, 0.0042);
     this.scene.add(createSkyDome(isValley));
 
@@ -430,6 +433,7 @@ export class TankScene {
   public setTouchFire(firing: boolean): void {
     this.sound.unlock();
     this.touchFire = firing;
+    if (firing) this.fireQueued = true;
   }
 
   public triggerTouchRockets(): void {
@@ -474,14 +478,24 @@ export class TankScene {
   }
 
   private buildArena(): void {
-    const isValley = this.map.id === 'flag_valley';
+    const isValley =
+      this.map.id === 'flag_valley' || this.map.id === 'hill_73' || this.map.id === 'river_crossing';
     const half = this.map.arenaHalf;
     const size = this.map.arenaSize;
 
-    // 1024x1024 PBR muddy European battlefield ground with bump ruts & reflective rainwater puddles!
+    // 1024x1024 PBR muddy European battlefield ground WITH real 3D rolling hills & sunken valleys!
     const groundPbr = getBattlefieldGroundPbr(this.map.id);
+    const floorGeo = new THREE.PlaneGeometry(size, size, 56, 56);
+    floorGeo.rotateX(-Math.PI / 2);
+    const posAttr = floorGeo.attributes.position;
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      posAttr.setY(i, getTerrainHeight(this.map, vx, vz));
+    }
+    floorGeo.computeVertexNormals();
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(size, size),
+      floorGeo,
       new THREE.MeshStandardMaterial({
         map: groundPbr.map,
         bumpMap: groundPbr.bumpMap,
@@ -491,7 +505,6 @@ export class TankScene {
         metalness: 0.08,
       })
     );
-    floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
     this.worldColliders.push(floor);
@@ -504,16 +517,16 @@ export class TankScene {
       })
     );
     outerGround.rotation.x = -Math.PI / 2;
-    outerGround.position.y = -0.06;
+    outerGround.position.y = -2.2;
     this.scene.add(outerGround);
 
-    // Subtle tactical spawn markers
+    // Subtle tactical spawn markers placed on local terrain elevation
     const alliesPad = new THREE.Mesh(
       new THREE.PlaneGeometry(54, 12),
       new THREE.MeshBasicMaterial({ color: 0x84cc16, transparent: true, opacity: 0.1 })
     );
     alliesPad.rotation.x = -Math.PI / 2;
-    alliesPad.position.set(0, 0.03, this.map.alliesSpawnZ);
+    alliesPad.position.set(0, getTerrainHeight(this.map, 0, this.map.alliesSpawnZ) + 0.08, this.map.alliesSpawnZ);
     this.scene.add(alliesPad);
 
     const axisPad = new THREE.Mesh(
@@ -521,7 +534,7 @@ export class TankScene {
       new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.1 })
     );
     axisPad.rotation.x = -Math.PI / 2;
-    axisPad.position.set(0, 0.03, this.map.axisSpawnZ);
+    axisPad.position.set(0, getTerrainHeight(this.map, 0, this.map.axisSpawnZ) + 0.08, this.map.axisSpawnZ);
     this.scene.add(axisPad);
 
     // Rich PBR materials for ruined buildings, concrete, timber rafters, sandbags & rusted hedgehogs
@@ -576,7 +589,9 @@ export class TankScene {
       const d = obs.halfD * 2;
       const h = obs.height;
       const group = new THREE.Group();
-      group.position.set(obs.x, 0, obs.z);
+      // Seat obstacle base firmly into sloped terrain so ruins NEVER float on hills!
+      const obsGroundY = getTerrainHeight(this.map, obs.x, obs.z);
+      group.position.set(obs.x, obsGroundY - 0.45, obs.z);
 
       const isRuinedHouse =
         (obs.kind === 'bunker' || obs.kind === 'wall') && (isValley || idx % 2 === 0);
@@ -718,8 +733,9 @@ export class TankScene {
 
     this.buildOuterScenery(isValley, half, brickMat, concreteMat, woodMat, rustSteelMat);
 
-    // 3D Capture Flags
+    // 3D Capture Flags anchored on local hill/valley elevation!
     for (const f of this.map.flags) {
+      const fy = getTerrainHeight(this.map, f.x, f.z);
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(f.radius - 0.65, f.radius, 48),
         new THREE.MeshBasicMaterial({
@@ -730,18 +746,18 @@ export class TankScene {
         })
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(f.x, 0.06, f.z);
+      ring.position.set(f.x, fy + 0.12, f.z);
       this.scene.add(ring);
 
-      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.5, 0.48, 12), trimMat);
-      pedestal.position.set(f.x, 0.24, f.z);
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.5, 0.9, 12), trimMat);
+      pedestal.position.set(f.x, fy + 0.1, f.z);
       this.scene.add(pedestal);
 
       const pole = new THREE.Mesh(
         new THREE.CylinderGeometry(0.16, 0.22, 10.5, 10),
         new THREE.MeshStandardMaterial({ color: 0xd6d3d1, metalness: 0.68, roughness: 0.3 })
       );
-      pole.position.set(f.x, 5.25, f.z);
+      pole.position.set(f.x, fy + 5.25, f.z);
       pole.castShadow = true;
       this.scene.add(pole);
 
@@ -749,11 +765,11 @@ export class TankScene {
         new THREE.BoxGeometry(3.6, 1.85, 0.14),
         new THREE.MeshBasicMaterial({ color: 0xe2e8f0 })
       );
-      banner.position.set(f.x + 1.85, 2.5, f.z);
+      banner.position.set(f.x + 1.85, fy + 2.5, f.z);
       this.scene.add(banner);
 
       const badge = createTextSprite(`BANDERA ${f.label}`, '#ffffff', 'rgba(15,23,42,0.88)', 4.5, 0.95);
-      badge.position.set(f.x, 11.6, f.z);
+      badge.position.set(f.x, fy + 11.6, f.z);
       this.scene.add(badge);
 
       this.flagVisuals.set(f.id, { banner, ring, prevOwner: null });
@@ -864,7 +880,8 @@ export class TankScene {
       fv.prevOwner = f.owner;
 
       const progress = Math.abs(f.captureProgress);
-      fv.banner.position.y = 2.3 + progress * 6.8;
+      const fy = getTerrainHeight(this.map, f.x, f.z);
+      fv.banner.position.y = fy + 2.3 + progress * 6.8;
       const color = f.contested
         ? 0xfacc15
         : f.captureProgress > 0.05
@@ -1431,6 +1448,8 @@ export class TankScene {
       this.sound.playRepair();
     } else if (e.code === 'KeyF') {
       this.rocketsQueued = true;
+    } else if (e.code === 'Space') {
+      this.fireQueued = true;
     }
   };
 
@@ -1456,10 +1475,10 @@ export class TankScene {
         this.renderer.domElement.requestPointerLock?.();
       }
       this.mouseDown = true;
+      this.fireQueued = true;
     } else if (e.button === 2) {
-      if (this.pointerLocked) {
-        this.rocketsQueued = true;
-      } else {
+      // Rockets fire ONLY with [F] (never right-click!); right-drag orbits camera when unlocked
+      if (!this.pointerLocked) {
         this.rightDragging = true;
       }
     }
@@ -1512,11 +1531,17 @@ export class TankScene {
   ): boolean {
     const dist = Math.hypot(x2 - x1, z2 - z1);
     const steps = Math.max(8, Math.min(34, Math.ceil(dist / 2.8)));
+    const y1 = getTerrainHeight(this.map, x1, z1) + height;
+    const y2 = getTerrainHeight(this.map, x2, z2) + height;
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const px = x1 + (x2 - x1) * t;
       const pz = z1 + (z2 - z1) * t;
-      if (pointInsideObstacle(px, height, pz, this.map.obstacles)) {
+      const py = y1 + (y2 - y1) * t;
+      if (py < getTerrainHeight(this.map, px, pz) + 0.3) {
+        return false;
+      }
+      if (pointInsideObstacle(px, py, pz, this.map.obstacles, this.map)) {
         return false;
       }
     }
@@ -1546,7 +1571,8 @@ export class TankScene {
 
     for (const other of this.tanks.values()) {
       if (!other.alive || other.team === selfVis.team) continue;
-      const center = new THREE.Vector3(other.root.position.x, 1.35, other.root.position.z);
+      const otherY = other.root.position.y + 1.35;
+      const center = new THREE.Vector3(other.root.position.x, otherY, other.root.position.z);
       const toCenter = center.clone().sub(rayOrigin);
       const proj = toCenter.dot(rayDir);
       if (proj < 3 || proj > 140) continue;
@@ -1616,8 +1642,10 @@ export class TankScene {
 
   private updateCameraAndAim(selfVis: TankVisual, dt: number): void {
     const tx = selfVis.root.position.x;
+    const ty = selfVis.root.position.y;
     const tz = selfVis.root.position.z;
     const muzzleH = TANK_CLASSES[selfVis.tankClass].muzzleHeight;
+    const muzzleWorldY = ty + muzzleH;
 
     const shakeX = this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake : 0;
     const shakeY = this.cameraShake > 0 ? (Math.random() - 0.5) * this.cameraShake : 0;
@@ -1633,7 +1661,7 @@ export class TankScene {
 
       this.camera.position.set(
         tx + dirX * 1.9 + shakeX * 0.3,
-        muzzleH + 0.35 + shakeY * 0.3,
+        muzzleWorldY + 0.35 + shakeY * 0.3,
         tz + dirZ * 1.9
       );
       this.camera.lookAt(
@@ -1645,11 +1673,12 @@ export class TankScene {
       selfVis.root.visible = selfVis.alive || selfVis.wreckTimer > 0;
       // Grounded WoTB-style 3rd-person camera right over the turret (lower, heavier feel!)
       const desiredDist = selfVis.tankClass === 'heavy' ? this.cameraDistance + 2.0 : this.cameraDistance;
-      const pivotY = muzzleH + 0.72;
+      const pivotY = muzzleWorldY + 0.72;
       const horizFull = Math.cos(this.cameraPitch) * desiredDist;
       const fullX = tx - Math.sin(this.cameraYaw) * horizFull;
-      const fullY = Math.max(1.9, pivotY + Math.sin(this.cameraPitch) * desiredDist);
       const fullZ = tz - Math.cos(this.cameraYaw) * horizFull;
+      const camGroundY = getTerrainHeight(this.map, fullX, fullZ);
+      const fullY = Math.max(camGroundY + 1.45, pivotY + Math.sin(this.cameraPitch) * desiredDist);
 
       // Smooth camera pull-in ONLY against solid walls/bunkers (never the ground floor!)
       let targetDist = desiredDist;
@@ -1672,12 +1701,13 @@ export class TankScene {
 
       const scale = camLen > 0.01 ? this.currentCamDist / camLen : 1;
       const camX = tx + camVec.x * scale + shakeX;
-      const camY = Math.max(1.85, pivotY + camVec.y * scale + shakeY);
       const camZ = tz + camVec.z * scale;
+      const finalGroundY = getTerrainHeight(this.map, camX, camZ);
+      const camY = Math.max(finalGroundY + 1.35, pivotY + camVec.y * scale + shakeY);
 
       this.camera.position.set(camX, camY, camZ);
       const lookAheadDist = 42;
-      const lookY = clamp(muzzleH + 0.55 - Math.sin(this.cameraPitch) * 30, -3.5, 14);
+      const lookY = clamp(muzzleWorldY + 0.55 - Math.sin(this.cameraPitch) * 30, ty - 5, ty + 16);
       this.camera.lookAt(
         tx + Math.sin(this.cameraYaw) * lookAheadDist,
         lookY,
@@ -1695,7 +1725,7 @@ export class TankScene {
     // Default clean combat point along camera line (intersecting horizontal turret plane or 95m ahead)
     let aimPoint: THREE.Vector3;
     if (rayDir.y < -0.025) {
-      const tPlane = clamp((muzzleH - rayOrigin.y) / rayDir.y, 14, 125);
+      const tPlane = clamp((muzzleWorldY - rayOrigin.y) / rayDir.y, 14, 125);
       aimPoint = rayOrigin.clone().addScaledVector(rayDir, tPlane);
     } else {
       aimPoint = rayOrigin.clone().addScaledVector(rayDir, 95);
@@ -1711,26 +1741,25 @@ export class TankScene {
         const rz = h.point.z - tz;
         const fwdDot = rx * camFwdX + rz * camFwdZ;
         const tankDist = Math.hypot(rx, rz);
-        // Reject hits behind our tank or right next to our hull (< 9m) so walls never snap the gun up!
         if (fwdDot < 6.5 || tankDist < 9.0) return false;
-        // Reject high bunker/wall roofs at medium-close range
-        if (tankDist < 24 && h.point.y > muzzleH + 1.2) return false;
+        const localGround = getTerrainHeight(this.map, h.point.x, h.point.z);
+        if (tankDist < 24 && h.point.y > localGround + muzzleH + 1.2) return false;
         return true;
       });
       if (validHit) {
         aimPoint = validHit.point.clone();
       }
-      // Keep 3rd-person barrel level around combat height when hugging cover
+      const aimGround = getTerrainHeight(this.map, aimPoint.x, aimPoint.z);
       const aimDistFromTank = Math.hypot(aimPoint.x - tx, aimPoint.z - tz);
       if (aimDistFromTank < 20) {
-        aimPoint.y = clamp(aimPoint.y, 0.3, muzzleH + 0.55);
+        aimPoint.y = clamp(aimPoint.y, aimGround + 0.3, aimGround + muzzleH + 0.55);
       } else {
-        aimPoint.y = clamp(aimPoint.y, 0.15, muzzleH + 2.4);
+        aimPoint.y = clamp(aimPoint.y, aimGround + 0.15, aimGround + muzzleH + 3.2);
       }
     }
 
     const dx = aimPoint.x - tx;
-    const dy = aimPoint.y - muzzleH;
+    const dy = aimPoint.y - muzzleWorldY;
     const dz = aimPoint.z - tz;
     const horiz = Math.hypot(dx, dz) || 1;
 
@@ -1744,7 +1773,7 @@ export class TankScene {
       Math.sin(actualPitch),
       Math.cos(actualYaw) * Math.cos(actualPitch)
     );
-    const gunWorldTarget = new THREE.Vector3(tx, muzzleH, tz).addScaledVector(
+    const gunWorldTarget = new THREE.Vector3(tx, muzzleWorldY, tz).addScaledVector(
       gunDir,
       Math.min(85, Math.max(18, horiz))
     );
@@ -1796,7 +1825,8 @@ export class TankScene {
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
     const throttle = Math.abs(this.touchThrottle) > 0.05 ? this.touchThrottle : kbThrottle;
     const turn = Math.abs(this.touchTurn) > 0.05 ? this.touchTurn : kbTurn;
-    const fire = this.mouseDown || this.touchFire || this.keys.has('Space');
+    const fire = this.mouseDown || this.touchFire || this.fireQueued || this.keys.has('Space');
+    this.fireQueued = false;
     const repair = this.repairQueued;
     const fireRockets = this.rocketsQueued;
     this.repairQueued = false;
@@ -1928,7 +1958,8 @@ export class TankScene {
           );
         }
 
-        vis.root.position.set(this.selfPred.x, 0, this.selfPred.z);
+        const selfGroundY = getTerrainHeight(this.map, this.selfPred.x, this.selfPred.z);
+        vis.root.position.set(this.selfPred.x, selfGroundY, this.selfPred.z);
         vis.root.rotation.y = this.selfPred.bodyYaw;
         vis.turretPivot.rotation.y = normalizeAngle(this.selfPred.turretYaw - this.selfPred.bodyYaw);
         vis.barrelPivot.rotation.x = -this.selfPred.barrelPitch;
@@ -1939,6 +1970,7 @@ export class TankScene {
         const predZ = vis.targetPos.z + Math.cos(vis.targetBodyYaw) * vis.targetSpeed * vis.extrapAge;
         vis.root.position.x += (predX - vis.root.position.x) * remoteSmooth;
         vis.root.position.z += (predZ - vis.root.position.z) * remoteSmooth;
+        vis.root.position.y = getTerrainHeight(this.map, vis.root.position.x, vis.root.position.z);
         vis.root.rotation.y = this.lerpAngle(vis.root.rotation.y, vis.targetBodyYaw, remoteSmooth);
         const localTurretTarget = vis.targetTurretYaw - vis.root.rotation.y;
         vis.turretPivot.rotation.y = this.lerpAngle(
@@ -1949,13 +1981,22 @@ export class TankScene {
         vis.barrelPivot.rotation.x += (-vis.targetBarrelPitch - vis.barrelPivot.rotation.x) * remoteSmooth;
       }
 
+      // Authentic hillside hull tilt + spring suspension recoil rocking!
+      const { dhdx, dhdz } = getTerrainSlope(this.map, vis.root.position.x, vis.root.position.z);
+      const sinB = Math.sin(vis.root.rotation.y);
+      const cosB = Math.cos(vis.root.rotation.y);
+      const fwdSlope = dhdx * sinB + dhdz * cosB;
+      const rightSlope = dhdx * cosB - dhdz * sinB;
+      const terrainPitch = clamp(-Math.atan(fwdSlope), -0.26, 0.26);
+      const terrainRoll = clamp(Math.atan(rightSlope), -0.22, 0.22);
+
       const springK = 34;
       const damp = 7.2;
       vis.pitchRockVel += (-springK * vis.pitchRock - damp * vis.pitchRockVel) * dt;
       vis.pitchRock = clamp(vis.pitchRock + vis.pitchRockVel * dt, -0.09, 0.09);
       vis.rollRock *= Math.exp(-6.5 * dt);
-      vis.chassisGroup.rotation.x = vis.pitchRock;
-      vis.chassisGroup.rotation.z = vis.rollRock;
+      vis.chassisGroup.rotation.x = terrainPitch + vis.pitchRock;
+      vis.chassisGroup.rotation.z = terrainRoll + vis.rollRock;
 
       if (Math.abs(vis.targetSpeed) > 0.2) {
         const wheelSpin = vis.targetSpeed * dt * 2.2;
@@ -2058,7 +2099,11 @@ export class TankScene {
     for (const vis of this.tanks.values()) {
       if (vis.hpBillboard && vis.alive) {
         const barHeight = vis.tankClass === 'heavy' ? 4.35 : vis.tankClass === 'light' ? 3.1 : 3.6;
-        vis.hpBillboard.position.set(vis.root.position.x, barHeight, vis.root.position.z);
+        vis.hpBillboard.position.set(
+          vis.root.position.x,
+          vis.root.position.y + barHeight,
+          vis.root.position.z
+        );
         vis.hpBillboard.lookAt(this.camera.position);
       }
     }

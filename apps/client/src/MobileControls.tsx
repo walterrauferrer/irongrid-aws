@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { IconRocket, IconScope, IconShell, IconWrench } from './TacticalIcons';
 
 interface MobileControlsProps {
   sniperMode: boolean;
@@ -134,7 +135,7 @@ export function MobileControls({
                   : 'rgba(15, 23, 42, 0.82)',
             }}
           >
-            <span style={{ fontSize: 17 }}>🔧</span>
+            <IconWrench size={18} color="#f8fafc" />
             <span style={st.btnSub}>
               {repairCooldown > 0 ? `${Math.ceil(repairCooldown)}s` : 'REP'}
             </span>
@@ -155,7 +156,7 @@ export function MobileControls({
                   rocketCooldown <= 0 ? 'rgba(194, 65, 12, 0.48)' : 'rgba(15, 23, 42, 0.82)',
               }}
             >
-              <span style={{ fontSize: 17 }}>🚀</span>
+              <IconRocket size={18} color="#fdba74" />
               <span style={st.btnSub}>
                 {rocketCooldown > 0 ? `${Math.ceil(rocketCooldown)}s` : 'COH'}
               </span>
@@ -175,12 +176,12 @@ export function MobileControls({
               background: sniperMode ? 'rgba(14, 165, 233, 0.5)' : 'rgba(15, 23, 42, 0.82)',
             }}
           >
-            <span style={{ fontSize: 17 }}>🔭</span>
+            <IconScope size={18} color={sniperMode ? '#bae6fd' : '#e2e8f0'} />
             <span style={st.btnSub}>{sniperMode ? '2.5x' : 'ZOOM'}</span>
           </button>
         </div>
 
-        {/* Big Main Cannon Fire Button (Hold for automatic rapid-fire!) */}
+        {/* Big Main Cannon Fire Button (Supports BOTH quick taps & hold-to-fire!) */}
         <button
           type="button"
           onPointerDown={(e) => {
@@ -218,8 +219,8 @@ export function MobileControls({
                 : 'rgba(30, 41, 59, 0.82)',
           }}
         >
-          <span style={{ fontSize: 24 }}>🔥</span>
-          <span style={{ fontSize: 11, fontWeight: 900 }}>
+          <IconShell size={26} color="#ffffff" />
+          <span style={{ fontSize: 11, fontWeight: 900, marginTop: 1 }}>
             {reloadRemaining <= 0 ? 'FUEGO' : `${reloadRemaining.toFixed(1)}s`}
           </span>
         </button>

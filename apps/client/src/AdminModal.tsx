@@ -2,10 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   SUPER_ADMIN_EMAIL,
   TANK_CLASSES,
+  createDefaultRocketBalance,
   type GameBalanceConfig,
+  type RocketBalance,
   type TankClass,
   type TankClassBalance,
 } from '@irongrid/shared';
+import { IconRocket, IconSettings, IconShield } from './TacticalIcons';
 
 interface AdminModalProps {
   config: GameBalanceConfig;
@@ -38,6 +41,23 @@ const FIELDS: ReadonlyArray<{
   { key: 'ricochetAngleDeg', label: 'Ángulo de rebote (°)', step: 1, min: 35, max: 85 },
 ];
 
+const ROCKET_FIELDS: ReadonlyArray<{
+  key: keyof RocketBalance;
+  label: string;
+  step: number;
+  min: number;
+  max: number;
+}> = [
+  { key: 'count', label: 'Cantidad de cohetes por salva', step: 1, min: 1, max: 12 },
+  { key: 'damage', label: 'Daño por cohete (HP)', step: 2, min: 5, max: 150 },
+  { key: 'penetrationMm', label: 'Penetración (mm)', step: 2, min: 20, max: 260 },
+  { key: 'cooldownSeconds', label: 'Enfriamiento de salva (s)', step: 0.5, min: 3, max: 45 },
+  { key: 'salvoInterval', label: 'Cadencia entre cohetes (s)', step: 0.02, min: 0.05, max: 0.6 },
+  { key: 'speed', label: 'Velocidad de cohete (m/s)', step: 2, min: 20, max: 130 },
+  { key: 'gravity', label: 'Caída / Gravedad cohete', step: 0.2, min: 0.5, max: 20 },
+  { key: 'spreadRad', label: 'Dispersión (rad)', step: 0.005, min: 0.01, max: 0.25 },
+];
+
 export function AdminModal({
   config,
   notice,
@@ -45,15 +65,29 @@ export function AdminModal({
   onReset,
   onClose,
 }: AdminModalProps): React.ReactElement {
-  const [draft, setDraft] = useState<GameBalanceConfig>(() =>
-    JSON.parse(JSON.stringify(config)) as GameBalanceConfig
-  );
-  const [tab, setTab] = useState<TankClass | 'admins'>('light');
+  const [draft, setDraft] = useState<GameBalanceConfig>(() => {
+    const cloned = JSON.parse(JSON.stringify(config)) as GameBalanceConfig;
+    if (!cloned.rockets) cloned.rockets = createDefaultRocketBalance();
+    return cloned;
+  });
+  const [tab, setTab] = useState<TankClass | 'rockets' | 'admins'>('light');
   const [newAdminEmail, setNewAdminEmail] = useState('');
 
   useEffect(() => {
-    setDraft(JSON.parse(JSON.stringify(config)) as GameBalanceConfig);
+    const cloned = JSON.parse(JSON.stringify(config)) as GameBalanceConfig;
+    if (!cloned.rockets) cloned.rockets = createDefaultRocketBalance();
+    setDraft(cloned);
   }, [config]);
+
+  const updateRocketField = (field: keyof RocketBalance, value: number): void => {
+    setDraft((prev) => ({
+      ...prev,
+      rockets: {
+        ...(prev.rockets ?? createDefaultRocketBalance()),
+        [field]: value,
+      },
+    }));
+  };
 
   const updateField = (cls: TankClass, field: keyof TankClassBalance, value: number): void => {
     setDraft((prev) => ({
@@ -99,13 +133,15 @@ export function AdminModal({
       <div style={styles.modal}>
         <div style={styles.header}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 20 }}>⚙️ Panel Administrador — Balanceo en Vivo</h2>
+            <h2 style={{ margin: 0, fontSize: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <IconSettings size={18} color="#facc15" /> Panel Administrador — Balanceo en Vivo
+            </h2>
             <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
-              Los cambios se guardan en DynamoDB (AWS) / disco local y aplican al instante a todas las salas.
+              Los cambios se guardan en DynamoDB (AWS) y aplican al instante a todas las salas de ProtoBlitz.
             </div>
           </div>
           <button type="button" onClick={onClose} style={styles.closeBtn}>
-            ✕ Cerrar
+            Cerrar
           </button>
         </div>
 
@@ -123,10 +159,27 @@ export function AdminModal({
           ))}
           <button
             type="button"
-            onClick={() => setTab('admins')}
-            style={tab === 'admins' ? styles.tabActive : styles.tab}
+            onClick={() => setTab('rockets')}
+            style={{
+              ...(tab === 'rockets' ? styles.tabActive : styles.tab),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
           >
-            🔑 Cuentas Admin ({draft.adminEmails.length})
+            <IconRocket size={13} color="#fb923c" /> Cohetes (Mediano [F])
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('admins')}
+            style={{
+              ...(tab === 'admins' ? styles.tabActive : styles.tab),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <IconShield size={13} color="#facc15" /> Cuentas Admin ({draft.adminEmails.length})
           </button>
         </div>
 
@@ -166,6 +219,29 @@ export function AdminModal({
                     </button>
                   )}
                 </div>
+              ))}
+            </div>
+          </div>
+        ) : tab === 'rockets' ? (
+          <div style={styles.body}>
+            <p style={{ marginTop: 0, marginBottom: 12, fontSize: 12, color: '#cbd5e1' }}>
+              Ajustá los parámetros de la salva de cohetes de los tanques Medianos (<strong>Panzer-Wurf</strong> y{' '}
+              <strong>T64-Calliope</strong>, activación con tecla <strong>[F]</strong>).
+            </p>
+            <div style={styles.fieldsGrid}>
+              {ROCKET_FIELDS.map((f) => (
+                <label key={f.key} style={styles.fieldBox}>
+                  <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>{f.label}</span>
+                  <input
+                    type="number"
+                    step={f.step}
+                    min={f.min}
+                    max={f.max}
+                    value={draft.rockets[f.key]}
+                    onChange={(e) => updateRocketField(f.key, Number(e.target.value))}
+                    style={styles.input}
+                  />
+                </label>
               ))}
             </div>
           </div>

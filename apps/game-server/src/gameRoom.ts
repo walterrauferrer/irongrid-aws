@@ -16,14 +16,6 @@ import {
   MODULE_MAX_HP,
   REPAIR_KIT_COOLDOWN_SECONDS,
   RESPAWN_SECONDS,
-  ROCKET_COOLDOWN_SECONDS,
-  ROCKET_DAMAGE,
-  ROCKET_GRAVITY,
-  ROCKET_PENETRATION_MM,
-  ROCKET_SALVO_COUNT,
-  ROCKET_SALVO_INTERVAL,
-  ROCKET_SPEED,
-  ROCKET_SPREAD_RAD,
   SHELL_MAX_TTL,
   SPAWN_PROTECTION_SECONDS,
   TANK_CLASSES,
@@ -32,7 +24,9 @@ import {
   TRACKS_BROKEN_REPAIR_SECONDS,
   clamp,
   createHealthyModules,
+  getEffectiveRocketSpec,
   getEffectiveTankSpec,
+  getTerrainHeight,
   normalizeAngle,
   pointInsideObstacle,
   resolveArmorImpact,
@@ -475,11 +469,17 @@ export class GameRoom {
   private hasLineOfSight(x1: number, z1: number, x2: number, z2: number, height: number): boolean {
     const dist = Math.hypot(x2 - x1, z2 - z1);
     const steps = Math.max(8, Math.min(28, Math.ceil(dist / 3.5)));
+    const y1 = getTerrainHeight(this.map, x1, z1) + height;
+    const y2 = getTerrainHeight(this.map, x2, z2) + height;
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const px = x1 + (x2 - x1) * t;
       const pz = z1 + (z2 - z1) * t;
-      if (pointInsideObstacle(px, height, pz, this.map.obstacles)) {
+      const py = y1 + (y2 - y1) * t;
+      if (py < getTerrainHeight(this.map, px, pz) + 0.35) {
+        return false;
+      }
+      if (pointInsideObstacle(px, py, pz, this.map.obstacles, this.map)) {
         return false;
       }
     }
@@ -893,9 +893,11 @@ export class GameRoom {
 
   private spawnRocketFromTank(tank: TankState): void {
     const spec = TANK_CLASSES[tank.tankClass];
-    const yaw = tank.turretYaw + (Math.random() - 0.5) * ROCKET_SPREAD_RAD * 2;
+    const rSpec = getEffectiveRocketSpec(getBalanceConfig());
+    const groundY = getTerrainHeight(this.map, tank.x, tank.z);
+    const yaw = tank.turretYaw + (Math.random() - 0.5) * rSpec.spreadRad * 2;
     const pitch = clamp(
-      tank.barrelPitch + 0.04 + (Math.random() - 0.5) * ROCKET_SPREAD_RAD,
+      tank.barrelPitch + 0.04 + (Math.random() - 0.5) * rSpec.spreadRad,
       -0.08,
       0.42
     );
@@ -910,14 +912,14 @@ export class GameRoom {
       ownerId: tank.id,
       team: tank.team,
       x: tank.x + rightX * sideOffset + Math.sin(tank.turretYaw) * 1.4,
-      y: spec.muzzleHeight + 0.45,
+      y: groundY + spec.muzzleHeight + 0.45,
       z: tank.z + rightZ * sideOffset + Math.cos(tank.turretYaw) * 1.4,
-      vx: Math.sin(yaw) * cosP * ROCKET_SPEED,
-      vy: Math.sin(pitch) * ROCKET_SPEED,
-      vz: Math.cos(yaw) * cosP * ROCKET_SPEED,
-      gravity: ROCKET_GRAVITY,
-      damage: ROCKET_DAMAGE,
-      penetrationMm: ROCKET_PENETRATION_MM,
+      vx: Math.sin(yaw) * cosP * rSpec.speed,
+      vy: Math.sin(pitch) * rSpec.speed,
+      vz: Math.cos(yaw) * cosP * rSpec.speed,
+      gravity: rSpec.gravity,
+      damage: rSpec.damage,
+      penetrationMm: rSpec.penetrationMm,
       ttl: SHELL_MAX_TTL,
       bounced: false,
       distanceTraveled: 0,
@@ -1111,13 +1113,14 @@ export class GameRoom {
           const firePitch = tank.barrelPitch + (Math.random() - 0.5) * spread * 0.5;
           const cosP = Math.cos(firePitch);
 
+          const groundY = getTerrainHeight(this.map, tank.x, tank.z);
           this.projectiles.push({
             id: `s-${this.tickCount}-${crypto.randomBytes(2).toString('hex')}`,
             kind: 'shell',
             ownerId: tank.id,
             team: tank.team,
             x: tank.x + Math.sin(fireYaw) * spec.muzzleOffset,
-            y: spec.muzzleHeight + Math.sin(firePitch) * 1.4,
+            y: groundY + spec.muzzleHeight + Math.sin(firePitch) * 1.4,
             z: tank.z + Math.cos(fireYaw) * spec.muzzleOffset,
             vx: Math.sin(fireYaw) * cosP * spec.shellSpeed,
             vy: Math.sin(firePitch) * spec.shellSpeed,
@@ -1131,10 +1134,11 @@ export class GameRoom {
           });
         }
 
-        // Medium Tank Rocket Barrage ability!
+        // Medium Tank Rocket Barrage ability (fully tunable from Admin Panel)!
+        const rSpec = getEffectiveRocketSpec(balance);
         if (spec.hasRockets && input.fireRockets && tank.rocketCooldown <= 0) {
-          tank.rocketCooldown = ROCKET_COOLDOWN_SECONDS;
-          this.rocketSalvos.set(tank.id, { remaining: ROCKET_SALVO_COUNT, timer: 0 });
+          tank.rocketCooldown = rSpec.cooldownSeconds;
+          this.rocketSalvos.set(tank.id, { remaining: rSpec.count, timer: 0 });
         }
 
         const salvo = this.rocketSalvos.get(tank.id);
@@ -1143,7 +1147,7 @@ export class GameRoom {
           if (salvo.timer <= 0) {
             this.spawnRocketFromTank(tank);
             salvo.remaining -= 1;
-            salvo.timer = ROCKET_SALVO_INTERVAL;
+            salvo.timer = rSpec.salvoInterval;
             if (salvo.remaining <= 0) {
               this.rocketSalvos.delete(tank.id);
             }
@@ -1192,7 +1196,7 @@ export class GameRoom {
             targetBrain.attackerMemoryTimer = 5.0;
           }
 
-          const armor = resolveArmorImpact(proj, target, getBalanceConfig());
+          const armor = resolveArmorImpact(proj, target, getBalanceConfig(), this.map);
 
           if (armor.outcome === 'ricochet') {
             target.bounces += 1;

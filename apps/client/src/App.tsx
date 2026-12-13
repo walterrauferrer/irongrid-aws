@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MAPS,
+  MAPS_BY_GAME_TYPE,
   SUPER_ADMIN_EMAIL,
   TANK_CLASSES,
   createDefaultBalanceConfig,
   createHealthyModules,
+  getEffectiveRocketSpec,
   getEffectiveTankSpec,
   type FlagState,
   type GameBalanceConfig,
@@ -41,6 +43,20 @@ import {
 } from './auth';
 import { LeaderboardPanel } from './LeaderboardPanel';
 import { MobileControls } from './MobileControls';
+import {
+  IconCrosshair,
+  IconFlag,
+  IconPhone,
+  IconRadar,
+  IconRocket,
+  IconSettings,
+  IconShield,
+  IconSound,
+  IconTank,
+  IconTelemetry,
+  IconTrophy,
+  IconWrench,
+} from './TacticalIcons';
 import { TankDamageDiagram } from './TankDamageDiagram';
 import { TankGaragePreview } from './TankGaragePreview';
 import { reportClientError } from './game/errorTelemetry';
@@ -135,6 +151,7 @@ export function App(): React.ReactElement {
   const [newRoomName, setNewRoomName] = useState('Valle de Banderas 2v2');
   const [newRoomMode, setNewRoomMode] = useState<RoomMode>('2v2');
   const [newGameType, setNewGameType] = useState<GameType>('capture');
+  const [newMapId, setNewMapId] = useState<MapId>('flag_valley');
   const [fillBots, setFillBots] = useState(true);
   const [activeRoom, setActiveRoom] = useState<{
     roomId: string;
@@ -655,13 +672,35 @@ export function App(): React.ReactElement {
                 <span>Rec: <strong>{spec.reloadSeconds}s</strong></span>
               </div>
               {spec.hasRockets && (
-                <div style={{ marginTop: 6, fontSize: 11, color: '#fb923c', fontWeight: 700 }}>
-                  🚀 Salva de 5 Cohetes [F / Click Der.]
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontSize: 11,
+                    color: '#fb923c',
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <IconRocket size={13} color="#fb923c" />
+                  Salva de {getEffectiveRocketSpec(balanceConfig).count} Cohetes [Tecla F]
                 </div>
               )}
               {!spec.hasTurret && (
-                <div style={{ marginTop: 6, fontSize: 11, color: '#38bdf8', fontWeight: 700 }}>
-                  🎯 Sin torreta · Proyectil alta velocidad
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontSize: 11,
+                    color: '#38bdf8',
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <IconCrosshair size={13} color="#38bdf8" />
+                  Sin torreta · Proyectil alta velocidad
                 </div>
               )}
             </button>
@@ -672,122 +711,138 @@ export function App(): React.ReactElement {
   );
 
   if (!config) {
-    return <div style={styles.center}>Inicializando IronBlitz...</div>;
+    return <div style={styles.center}>Inicializando ProtoBlitz...</div>;
   }
 
   const isCognito = Boolean(config.userPoolId && config.userPoolClientId);
 
   // =========================================================================
-  // 1. AUTH SCREEN (WoTB Military Command Login)
+  // 1. AUTH SCREEN (ProtoBlitz Tactical Command Login)
   // =========================================================================
   if (!session) {
     return (
-      <div style={styles.page}>
+      <div style={styles.authPage}>
         <div style={styles.authCard}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={styles.brandBadge}>WUNDERWAFFE · 3D TANK BATTLE</span>
-            <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>AWS US-EAST-2</span>
-          </div>
-          <h1 style={{ margin: '10px 0 4px', fontSize: 34, letterSpacing: 1.5, fontWeight: 900 }}>
-            IRON<span style={{ color: '#f59e0b' }}>BLITZ</span>
-          </h1>
-          <p style={{ margin: '0 0 18px', color: '#94a3b8', fontSize: 13 }}>
-            Combate táctico de tanques 3D online ·{' '}
-            <strong style={{ color: isCognito ? '#38bdf8' : '#34d399' }}>
-              {isCognito ? 'Amazon Cognito' : 'Modo Local Dev'}
-            </strong>
-          </p>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 16 }}>
-            <button
-              type="button"
-              onClick={() => setAuthTab('login')}
-              style={authTab === 'login' ? styles.tabActive : styles.tab}
-            >
-              Iniciar sesión
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthTab('signup')}
-              style={authTab === 'signup' ? styles.tabActive : styles.tab}
-            >
-              Crear cuenta
-            </button>
-          </div>
-
-          <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <input
-              type="email"
-              required
-              placeholder="tu@correo.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              style={styles.input}
+          <div style={styles.authHeroWrap}>
+            <img
+              src="/protoblitz-hero.jpg"
+              alt="ProtoBlitz"
+              style={{
+                width: '100%',
+                height: 186,
+                objectFit: 'cover',
+                objectPosition: 'center 42%',
+                display: 'block',
+              }}
             />
-            {authTab === 'signup' && (
-              <input
-                type="text"
-                placeholder="Nombre de Comandante (ej. Rommel07)"
-                value={callsign}
-                onChange={(e) => setCallsign(e.target.value)}
-                style={styles.input}
-              />
-            )}
-            {authTab !== 'confirm' && (
-              <input
-                type="password"
-                required={isCognito}
-                placeholder={
-                  isCognito
-                    ? 'Contraseña (min 8, Mayús, mín, núm, símbolo)'
-                    : 'Contraseña (opcional en dev)'
-                }
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                style={styles.input}
-              />
-            )}
-            {authTab === 'confirm' && (
-              <input
-                type="text"
-                required
-                placeholder="Código de verificación de 6 dígitos"
-                value={confirmCode}
-                onChange={(e) => setConfirmCode(e.target.value)}
-                style={styles.input}
-              />
-            )}
-            {authMsg && <div style={{ color: '#34d399', fontSize: 13 }}>{authMsg}</div>}
-            {authError && <div style={{ color: '#f87171', fontSize: 13 }}>{authError}</div>}
-            <button type="submit" disabled={busy} style={styles.battleBtn}>
-              {busy
-                ? 'Conectando...'
-                : authTab === 'signup'
-                  ? 'REGISTRAR COMANDANTE'
-                  : authTab === 'confirm'
-                    ? 'CONFIRMAR Y ENTRAR'
-                    : 'ENTRAR AL GARAJE'}
-            </button>
-          </form>
+            <div style={styles.authHeroFade} />
+            <div style={styles.authHeroBadges}>
+              <span style={styles.brandBadge}>COMBATE BLINDADO 3D</span>
+              <span style={styles.regionPill}>AWS US-EAST-2</span>
+            </div>
+          </div>
 
-          {!isCognito && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
+          <div style={{ padding: '18px 24px 24px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ fontSize: 12, color: '#94a3b8' }}>
+                Multijugador táctico en tiempo real ·{' '}
+                <strong style={{ color: isCognito ? '#38bdf8' : '#34d399' }}>
+                  {isCognito ? 'Amazon Cognito' : 'Modo Local Dev'}
+                </strong>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 16 }}>
               <button
                 type="button"
-                onClick={() => handleQuickDevLogin(true)}
-                style={{ ...styles.secondaryBtn, width: '100%' }}
+                onClick={() => setAuthTab('login')}
+                style={{ ...(authTab === 'login' ? styles.tabActive : styles.tab), textAlign: 'center' }}
               >
-                ⚙️ Entrar Local como Admin ({SUPER_ADMIN_EMAIL})
+                Iniciar sesión
               </button>
               <button
                 type="button"
-                onClick={() => handleQuickDevLogin(false)}
-                style={{ ...styles.tab, width: '100%', textAlign: 'center' }}
+                onClick={() => setAuthTab('signup')}
+                style={{ ...(authTab === 'signup' ? styles.tabActive : styles.tab), textAlign: 'center' }}
               >
-                ⚡ Entrar Local como Jugador normal
+                Crear cuenta
               </button>
             </div>
-          )}
+
+            <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input
+                type="email"
+                required
+                placeholder="tu@correo.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                style={styles.input}
+              />
+              {authTab === 'signup' && (
+                <input
+                  type="text"
+                  placeholder="Nombre de Comandante (ej. Rommel07)"
+                  value={callsign}
+                  onChange={(e) => setCallsign(e.target.value)}
+                  style={styles.input}
+                />
+              )}
+              {authTab !== 'confirm' && (
+                <input
+                  type="password"
+                  required={isCognito}
+                  placeholder={
+                    isCognito
+                      ? 'Contraseña (min 8, Mayús, mín, núm, símbolo)'
+                      : 'Contraseña (opcional en dev)'
+                  }
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  style={styles.input}
+                />
+              )}
+              {authTab === 'confirm' && (
+                <input
+                  type="text"
+                  required
+                  placeholder="Código de verificación de 6 dígitos"
+                  value={confirmCode}
+                  onChange={(e) => setConfirmCode(e.target.value)}
+                  style={styles.input}
+                />
+              )}
+              {authMsg && <div style={{ color: '#34d399', fontSize: 13 }}>{authMsg}</div>}
+              {authError && <div style={{ color: '#f87171', fontSize: 13 }}>{authError}</div>}
+              <button type="submit" disabled={busy} style={{ ...styles.battleBtn, marginTop: 4 }}>
+                {busy
+                  ? 'CONECTANDO...'
+                  : authTab === 'signup'
+                    ? 'REGISTRAR COMANDANTE'
+                    : authTab === 'confirm'
+                      ? 'CONFIRMAR Y ENTRAR'
+                      : 'ENTRAR AL GARAJE'}
+              </button>
+            </form>
+
+            {!isCognito && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
+                <button
+                  type="button"
+                  onClick={() => handleQuickDevLogin(true)}
+                  style={{ ...styles.secondaryBtn, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                >
+                  <IconSettings size={14} /> Entrar Local como Admin ({SUPER_ADMIN_EMAIL})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickDevLogin(false)}
+                  style={{ ...styles.tab, width: '100%', textAlign: 'center' }}
+                >
+                  Entrar Local como Jugador normal
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -976,8 +1031,9 @@ export function App(): React.ReactElement {
 
         {/* 2-Second Spawn Protection Shield Indicator */}
         {isPlaying && hud.alive && hud.spawnProtection > 0 && (
-          <div style={{ ...styles.lockHint, top: mobileHud ? 46 : 64, borderColor: '#38bdf8', color: '#bae6fd' }}>
-            🛡️ <strong>PROTECCIÓN DE SPAWN</strong> · Invulnerable ({hud.spawnProtection.toFixed(1)}s)
+          <div style={{ ...styles.lockHint, top: mobileHud ? 46 : 64, borderColor: '#38bdf8', color: '#bae6fd', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <IconShield size={14} color="#38bdf8" />
+            <strong>PROTECCIÓN DE SPAWN</strong> · Invulnerable ({hud.spawnProtection.toFixed(1)}s)
           </div>
         )}
 
@@ -993,8 +1049,13 @@ export function App(): React.ReactElement {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: mobileHud ? 6 : 10 }}>
             {!mobileHud && (
-              <span style={styles.modeTag}>
-                {activeRoom.gameType === 'capture' ? '🚩 BANDERAS' : '💥 ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()}
+              <span style={{ ...styles.modeTag, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                {activeRoom.gameType === 'capture' ? (
+                  <IconFlag size={12} color="#fbbf24" />
+                ) : (
+                  <IconCrosshair size={12} color="#f87171" />
+                )}
+                {activeRoom.gameType === 'capture' ? 'BANDERAS' : 'ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()}
               </span>
             )}
             <span style={{ color: '#a3e635', fontWeight: 900, fontSize: mobileHud ? 13 : 17 }}>
@@ -1037,7 +1098,7 @@ export function App(): React.ReactElement {
                     <span>{f.label}</span>
                     {!mobileHud && (
                       <span style={{ fontSize: 10, opacity: 0.92 }}>
-                        {f.contested ? '⚡' : `${Math.round(Math.abs(f.captureProgress) * 100)}%`}
+                        {f.contested ? 'DISPUTA' : `${Math.round(Math.abs(f.captureProgress) * 100)}%`}
                       </span>
                     )}
                   </div>
@@ -1057,11 +1118,13 @@ export function App(): React.ReactElement {
                   onClick={() => setTouchControlsOverride(!showMobileControls)}
                   style={{
                     ...styles.smallBtn,
+                    display: 'inline-flex',
+                    alignItems: 'center',
                     borderColor: showMobileControls ? '#38bdf8' : '#475569',
                   }}
                   title="Activar/ocultar controles táctiles"
                 >
-                  📱
+                  <IconPhone size={14} color={showMobileControls ? '#38bdf8' : '#cbd5e1'} />
                 </button>
                 <button type="button" onClick={toggleFullscreen} style={styles.smallBtn} title="Pantalla completa">
                   ⛶
@@ -1072,9 +1135,17 @@ export function App(): React.ReactElement {
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
-                style={{ ...styles.smallBtn, borderColor: '#facc15', color: '#fef08a' }}
+                style={{
+                  ...styles.smallBtn,
+                  borderColor: '#facc15',
+                  color: '#fef08a',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
               >
-                ⚙️{!mobileHud && ' Admin'}
+                <IconSettings size={14} color="#fef08a" />
+                {!mobileHud && 'Admin'}
               </button>
             )}
             <button
@@ -1084,9 +1155,10 @@ export function App(): React.ReactElement {
                 soundRef.current!.setMuted(next);
                 setMuted(next);
               }}
-              style={styles.smallBtn}
+              style={{ ...styles.smallBtn, display: 'inline-flex', alignItems: 'center' }}
+              title={muted ? 'Activar sonido' : 'Silenciar'}
             >
-              {muted ? '🔇' : '🔊'}
+              <IconSound size={15} muted={muted} color={muted ? '#f87171' : '#e2e8f0'} />
             </button>
             <button
               type="button"
@@ -1310,21 +1382,31 @@ export function App(): React.ReactElement {
               style={{
                 color: hud.repairCooldown > 0 ? '#64748b' : anyModuleDamaged ? '#facc15' : '#4ade80',
                 fontWeight: 800,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
               }}
             >
-              🔧 [R] Kit Reparación: {hud.repairCooldown > 0 ? `${Math.ceil(hud.repairCooldown)}s` : 'LISTO'}
+              <IconWrench size={13} />
+              [R] Kit Reparación: {hud.repairCooldown > 0 ? `${Math.ceil(hud.repairCooldown)}s` : 'LISTO'}
             </span>
             {currentSpec.hasRockets ? (
               <span
                 style={{
                   color: hud.rocketCooldown > 0 ? '#64748b' : '#fb923c',
                   fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
                 }}
               >
-                🚀 [F] Cohetes: {hud.rocketCooldown > 0 ? `${Math.ceil(hud.rocketCooldown)}s` : 'LISTOS'}
+                <IconRocket size={13} />
+                [F] Cohetes: {hud.rocketCooldown > 0 ? `${Math.ceil(hud.rocketCooldown)}s` : 'LISTOS'}
               </span>
             ) : !currentSpec.hasTurret ? (
-              <span style={{ color: '#38bdf8', fontWeight: 700 }}>🎯 Sin torreta (girar chasis)</span>
+              <span style={{ color: '#38bdf8', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <IconCrosshair size={13} /> Sin torreta (girar chasis)
+              </span>
             ) : (
               <span style={{ color: '#94a3b8' }}>[Shift] Óptica Sniper</span>
             )}
@@ -1576,32 +1658,55 @@ export function App(): React.ReactElement {
       <div style={styles.lobbyShell}>
         {/* Top Command Header & Navigation */}
         <div style={styles.lobbyHeader}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <h1 style={{ margin: 0, fontSize: 26, fontWeight: 900, letterSpacing: 1.2 }}>
-                IRON<span style={{ color: '#f59e0b' }}>BLITZ</span>
-              </h1>
-              <span style={styles.brandBadge}>WUNDERWAFFE 3D</span>
-            </div>
-            <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-              Comandante: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email})
-              {effectiveAdminLobby && (
-                <span style={{ color: '#facc15', fontWeight: 800, marginLeft: 6 }}>👑 ADMIN</span>
-              )}{' '}
-              ·{' '}
-              <span style={{ color: wsConnected ? '#4ade80' : '#f87171', fontWeight: 700 }}>
-                {wsConnected ? `● Servidor Online (${pingMs} ms)` : '○ Conectando...'}
-              </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <img
+              src="/protoblitz-icon.png"
+              alt="ProtoBlitz"
+              style={{
+                width: 44,
+                height: 44,
+                objectFit: 'contain',
+                filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.6))',
+              }}
+            />
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <img
+                  src="/protoblitz-wordmark.png"
+                  alt="ProtoBlitz"
+                  style={{ height: 28, width: 'auto', display: 'block' }}
+                />
+                <span style={styles.brandBadge}>COMBATE BLINDADO 3D</span>
+              </div>
+              <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>
+                  Comandante: <strong style={{ color: '#f8fafc' }}>{session.callsign}</strong> ({session.email})
+                </span>
+                {effectiveAdminLobby && (
+                  <span style={{ color: '#facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <IconShield size={12} color="#facc15" /> ADMIN
+                  </span>
+                )}
+                <span>·</span>
+                <span style={{ color: wsConnected ? '#4ade80' : '#f87171', fontWeight: 700 }}>
+                  {wsConnected ? `● Servidor Online (${pingMs} ms)` : '○ Conectando...'}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
             <button
               type="button"
               onClick={() => setLobbyTab('garage')}
-              style={lobbyTab === 'garage' ? styles.navActive : styles.navBtn}
+              style={{
+                ...(lobbyTab === 'garage' ? styles.navActive : styles.navBtn),
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
             >
-              🎮 Garaje y Batalla
+              <IconTank size={15} /> Garaje y Batalla
             </button>
             <button
               type="button"
@@ -1609,9 +1714,14 @@ export function App(): React.ReactElement {
                 setLobbyTab('leaderboard');
                 void fetchLeaderboard();
               }}
-              style={lobbyTab === 'leaderboard' ? styles.navActive : styles.navBtn}
+              style={{
+                ...(lobbyTab === 'leaderboard' ? styles.navActive : styles.navBtn),
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
             >
-              🏆 Tabla de Posiciones
+              <IconTrophy size={15} /> Tabla de Posiciones
             </button>
             {effectiveAdminLobby && (
               <button
@@ -1620,18 +1730,30 @@ export function App(): React.ReactElement {
                   setLobbyTab('analytics');
                   void fetchAnalytics();
                 }}
-                style={lobbyTab === 'analytics' ? styles.navActive : styles.navBtn}
+                style={{
+                  ...(lobbyTab === 'analytics' ? styles.navActive : styles.navBtn),
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
               >
-                ☁️ Telemetría AWS
+                <IconTelemetry size={15} /> Telemetría AWS
               </button>
             )}
             {effectiveAdminLobby && (
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
-                style={{ ...styles.navBtn, borderColor: '#facc15', color: '#fef08a' }}
+                style={{
+                  ...styles.navBtn,
+                  borderColor: '#facc15',
+                  color: '#fef08a',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
               >
-                ⚙️ Balance Admin
+                <IconSettings size={15} /> Balance Admin
               </button>
             )}
             <button type="button" onClick={handleLogout} style={styles.navBtn}>
@@ -1775,31 +1897,102 @@ export function App(): React.ReactElement {
             {/* Right: Operations Center (Deploy Battle + Active Rooms) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={styles.section}>
-                <h3 style={{ margin: '0 0 10px', fontSize: 16 }}>⚔️ Desplegar Batalla</h3>
+                <h3
+                  style={{
+                    margin: '0 0 10px',
+                    fontSize: 16,
+                    letterSpacing: 0.6,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                  }}
+                >
+                  <IconCrosshair size={16} color="#f59e0b" /> DESPLEGAR BATALLA
+                </h3>
 
+                {/* Game Mode Selector */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
                   <button
                     type="button"
                     onClick={() => {
                       setNewGameType('capture');
-                      setNewRoomName(`Valle de Banderas ${newRoomMode}`);
+                      const firstMap = MAPS_BY_GAME_TYPE.capture[0];
+                      setNewMapId(firstMap);
+                      setNewRoomName(`${MAPS[firstMap].name} ${newRoomMode}`);
                     }}
                     style={newGameType === 'capture' ? styles.tabActive : styles.tab}
                   >
-                    <div><strong>🚩 Captura Banderas</strong></div>
-                    <div style={{ fontSize: 11, opacity: 0.85 }}>Valle A / B / C · 500 pts</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <IconFlag size={13} color={newGameType === 'capture' ? '#fbbf24' : '#94a3b8'} />
+                      <strong>Captura Banderas</strong>
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.8, marginTop: 2 }}>3 mapas · Sectores A/B/C</div>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setNewGameType('elimination');
-                      setNewRoomName(`Fortaleza ${newRoomMode}`);
+                      const firstMap = MAPS_BY_GAME_TYPE.elimination[0];
+                      setNewMapId(firstMap);
+                      setNewRoomName(`${MAPS[firstMap].name} ${newRoomMode}`);
                     }}
                     style={newGameType === 'elimination' ? styles.tabActive : styles.tab}
                   >
-                    <div><strong>💥 Eliminación</strong></div>
-                    <div style={{ fontSize: 11, opacity: 0.85 }}>Fortaleza Central</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <IconCrosshair size={13} color={newGameType === 'elimination' ? '#f87171' : '#94a3b8'} />
+                      <strong>Eliminación</strong>
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.8, marginTop: 2 }}>3 mapas · Combate total</div>
                   </button>
+                </div>
+
+                {/* Map Selector (3 asymmetric 3D-terrain maps per mode!) */}
+                <div style={{ marginBottom: 10 }}>
+                  <div
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 800,
+                      letterSpacing: 0.9,
+                      color: '#94a3b8',
+                      marginBottom: 5,
+                    }}
+                  >
+                    CAMPO DE BATALLA (RELIEVE 3D)
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {MAPS_BY_GAME_TYPE[newGameType].map((mid) => {
+                      const md = MAPS[mid];
+                      const selected = newMapId === mid;
+                      return (
+                        <button
+                          key={mid}
+                          type="button"
+                          onClick={() => {
+                            setNewMapId(mid);
+                            setNewRoomName(`${md.name} ${newRoomMode}`);
+                          }}
+                          style={{
+                            ...(selected ? styles.tabActive : styles.tab),
+                            padding: '6px 10px',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: 12, fontWeight: 800 }}>{md.name}</div>
+                            <div style={{ fontSize: 10, opacity: 0.78 }}>{md.subtitle}</div>
+                          </div>
+                          {selected && (
+                            <span style={{ fontSize: 10, fontWeight: 800, color: '#fbbf24', whiteSpace: 'nowrap' }}>
+                              ACTIVO
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
@@ -1809,9 +2002,7 @@ export function App(): React.ReactElement {
                       type="button"
                       onClick={() => {
                         setNewRoomMode(m);
-                        setNewRoomName(
-                          `${newGameType === 'capture' ? 'Valle de Banderas' : 'Fortaleza'} ${m}`
-                        );
+                        setNewRoomName(`${MAPS[newMapId].name} ${m}`);
                       }}
                       style={{
                         ...(newRoomMode === m ? styles.tabActive : styles.tab),
@@ -1902,7 +2093,7 @@ export function App(): React.ReactElement {
                       name: newRoomName,
                       mode: newRoomMode,
                       gameType: newGameType,
-                      mapId: newGameType === 'capture' ? 'flag_valley' : 'fortress',
+                      mapId: newMapId,
                       fillBots,
                       preferredTeam: previewTeam,
                       callsign: session.callsign,
@@ -1917,7 +2108,9 @@ export function App(): React.ReactElement {
               {/* Active Rooms List */}
               <div style={{ ...styles.section, flex: 1 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <h3 style={{ margin: 0, fontSize: 15 }}>📡 Salas Activas ({rooms.length})</h3>
+                  <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <IconRadar size={15} color="#38bdf8" /> SALAS ACTIVAS ({rooms.length})
+                  </h3>
                   <button
                     type="button"
                     onClick={() => wsRef.current?.send({ type: 'list_rooms' })}
@@ -1937,13 +2130,18 @@ export function App(): React.ReactElement {
                       <div key={r.roomId} style={styles.roomRow}>
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={styles.modeTag}>
-                              {r.gameType === 'capture' ? '🚩' : '💥'} {r.mode.toUpperCase()}
+                            <span style={{ ...styles.modeTag, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              {r.gameType === 'capture' ? (
+                                <IconFlag size={11} color="#fbbf24" />
+                              ) : (
+                                <IconCrosshair size={11} color="#f87171" />
+                              )}
+                              {r.mode.toUpperCase()}
                             </span>
                             <strong style={{ fontSize: 13 }}>{r.name}</strong>
                           </div>
                           <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 3 }}>
-                            {MAPS[r.mapId].name} · Aliados {r.alliesCount}/{r.maxPerTeam} · Eje {r.axisCount}/{r.maxPerTeam} · 👥 {r.humanCount}
+                            {MAPS[r.mapId]?.name ?? r.mapId} · Aliados {r.alliesCount}/{r.maxPerTeam} · Eje {r.axisCount}/{r.maxPerTeam} · Jugadores: {r.humanCount}
                           </div>
                         </div>
                         <button
@@ -1989,7 +2187,9 @@ export function App(): React.ReactElement {
           <div style={styles.section}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
-                <h2 style={{ margin: 0, fontSize: 20 }}>☁️ Telemetría en Vivo & FinOps AWS</h2>
+                <h2 style={{ margin: 0, fontSize: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <IconTelemetry size={20} color="#38bdf8" /> Telemetría en Vivo & FinOps AWS
+                </h2>
                 <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
                   Pipeline desacoplado: ECS Fargate ARM64 → EventBridge → Lambda ARM64 → DynamoDB + S3
                 </div>
@@ -2055,9 +2255,20 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    background: 'radial-gradient(circle at top, #1b2434 0%, #0b111d 55%, #020617 100%)',
+    background: 'radial-gradient(circle at 50% 0%, #1c273b 0%, #0b111d 55%, #020617 100%)',
     color: '#f8fafc',
-    fontFamily: 'system-ui, -apple-system, sans-serif',
+    fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+    padding: 16,
+  },
+  authPage: {
+    minHeight: '100vh',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background:
+      'radial-gradient(circle at 50% 15%, rgba(245, 158, 11, 0.16) 0%, rgba(27, 36, 52, 0.92) 38%, #020617 100%)',
+    color: '#f8fafc',
+    fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
     padding: 16,
   },
   center: {
@@ -2067,25 +2278,58 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'center',
     background: '#020617',
     color: '#f8fafc',
-    fontFamily: 'system-ui, sans-serif',
+    fontFamily: "'Chakra Petch', 'Inter', system-ui, sans-serif",
+    letterSpacing: 1,
   },
   authCard: {
-    background: 'rgba(15, 23, 42, 0.94)',
-    border: '1px solid #334155',
-    borderRadius: 14,
-    padding: 28,
+    background: 'rgba(13, 19, 32, 0.96)',
+    border: '1px solid rgba(245, 158, 11, 0.35)',
+    borderRadius: 16,
+    overflow: 'hidden',
     width: '100%',
-    maxWidth: 430,
-    boxShadow: '0 25px 65px rgba(0,0,0,0.65)',
+    maxWidth: 450,
+    boxShadow: '0 28px 75px rgba(0,0,0,0.75), 0 0 0 1px rgba(148,163,184,0.12)',
+  },
+  authHeroWrap: {
+    position: 'relative',
+    width: '100%',
+    background: '#0b1320',
+    borderBottom: '1px solid rgba(245, 158, 11, 0.28)',
+  },
+  authHeroFade: {
+    position: 'absolute',
+    inset: 0,
+    background: 'linear-gradient(180deg, rgba(11,17,29,0.28) 0%, rgba(11,17,29,0.05) 55%, rgba(13,19,32,0.96) 100%)',
+    pointerEvents: 'none',
+  },
+  authHeroBadges: {
+    position: 'absolute',
+    top: 10,
+    left: 12,
+    right: 12,
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  regionPill: {
+    fontSize: 10,
+    fontWeight: 800,
+    letterSpacing: 0.9,
+    padding: '3px 7px',
+    borderRadius: 4,
+    background: 'rgba(2, 6, 23, 0.72)',
+    border: '1px solid #334155',
+    color: '#94a3b8',
+    fontFamily: "'Chakra Petch', sans-serif",
   },
   lobbyShell: {
-    background: 'rgba(12, 18, 30, 0.94)',
+    background: 'rgba(12, 18, 30, 0.95)',
     border: '1px solid #334155',
-    borderRadius: 14,
+    borderRadius: 15,
     padding: 20,
     width: '100%',
-    maxWidth: 1160,
-    boxShadow: '0 28px 70px rgba(0,0,0,0.65)',
+    maxWidth: 1180,
+    boxShadow: '0 28px 70px rgba(0,0,0,0.68)',
   },
   lobbyHeader: {
     display: 'flex',
@@ -2105,13 +2349,14 @@ const styles: Record<string, React.CSSProperties> = {
   brandBadge: {
     display: 'inline-block',
     fontSize: 10,
-    fontWeight: 800,
-    letterSpacing: 1.1,
+    fontWeight: 700,
+    letterSpacing: 1.2,
     padding: '3px 8px',
     borderRadius: 5,
     background: 'rgba(245, 158, 11, 0.14)',
     border: '1px solid rgba(245, 158, 11, 0.5)',
     color: '#fbbf24',
+    fontFamily: "'Chakra Petch', sans-serif",
   },
   navBtn: {
     padding: '8px 13px',

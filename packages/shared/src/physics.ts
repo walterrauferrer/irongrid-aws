@@ -224,21 +224,51 @@ export function stepTankMotion(
   }
 }
 
+export function getTerrainHeight(map: MapDefinition, x: number, z: number): number {
+  if (!map.hills || map.hills.length === 0) return 0;
+  let h = 0;
+  for (const hill of map.hills) {
+    const dx = x - hill.x;
+    const dz = z - hill.z;
+    const distSq = dx * dx + dz * dz;
+    const rSq = hill.radius * hill.radius;
+    if (distSq < rSq) {
+      const t = Math.sqrt(distSq) / hill.radius;
+      h += hill.height * 0.5 * (1 + Math.cos(Math.PI * t));
+    }
+  }
+  return h;
+}
+
+export function getTerrainSlope(
+  map: MapDefinition,
+  x: number,
+  z: number
+): { dhdx: number; dhdz: number } {
+  const eps = 0.6;
+  const dhdx = (getTerrainHeight(map, x + eps, z) - getTerrainHeight(map, x - eps, z)) / (2 * eps);
+  const dhdz = (getTerrainHeight(map, x, z + eps) - getTerrainHeight(map, x, z - eps)) / (2 * eps);
+  return { dhdx, dhdz };
+}
+
 export function pointInsideObstacle(
   x: number,
   y: number,
   z: number,
-  obstacles: readonly Obstacle[] = MAPS.fortress.obstacles
+  obstacles: readonly Obstacle[] = MAPS.fortress.obstacles,
+  map?: MapDefinition
 ): boolean {
   for (const obs of obstacles) {
     if (
-      y <= obs.height &&
       x >= obs.x - obs.halfW &&
       x <= obs.x + obs.halfW &&
       z >= obs.z - obs.halfD &&
       z <= obs.z + obs.halfD
     ) {
-      return true;
+      const baseY = map ? getTerrainHeight(map, obs.x, obs.z) : 0;
+      if (y <= baseY + obs.height) {
+        return true;
+      }
     }
   }
   return false;
@@ -260,9 +290,12 @@ export interface ArmorResolution {
 export function resolveArmorImpact(
   proj: ProjectileState,
   target: TankState,
-  balance?: GameBalanceConfig
+  balance?: GameBalanceConfig,
+  map: MapDefinition = MAPS.fortress
 ): ArmorResolution {
   const targetSpec = getEffectiveTankSpec(target.tankClass, balance);
+  const targetGroundY = getTerrainHeight(map, target.x, target.z);
+  const localHitY = proj.y - targetGroundY;
 
   const horizSpeed = Math.hypot(proj.vx, proj.vz) || 1;
   const inX = -proj.vx / horizSpeed;
@@ -278,9 +311,9 @@ export function resolveArmorImpact(
   const localForward = relX * fwdX + relZ * fwdZ;
   const localRight = relX * rightX + relZ * rightZ;
 
-  const hitTurret = targetSpec.hasTurret && proj.y > TANK_HULL_HEIGHT;
+  const hitTurret = targetSpec.hasTurret && localHitY > TANK_HULL_HEIGHT;
   const hitTracks =
-    proj.y <= TANK_TRACKS_HEIGHT + 0.14 && Math.abs(localRight) > targetSpec.radius * 0.42;
+    localHitY <= TANK_TRACKS_HEIGHT + 0.14 && Math.abs(localRight) > targetSpec.radius * 0.42;
 
   const normForward = localForward / (targetSpec.radius * 1.15);
   const normRight = localRight / (targetSpec.radius * 0.78);
@@ -364,7 +397,7 @@ export function resolveArmorImpact(
     damagedModule = 'tracks';
   } else if (hitTurret) {
     damagedModule = face === 'front' ? 'gun' : 'turret';
-  } else if (!targetSpec.hasTurret && face === 'front' && proj.y > 1.05) {
+  } else if (!targetSpec.hasTurret && face === 'front' && localHitY > 1.05) {
     damagedModule = 'gun';
   } else if (face === 'side' && Math.abs(localForward) > 0.7) {
     damagedModule = localForward < 0 ? 'engine' : 'tracks';
@@ -396,18 +429,20 @@ export function stepProjectile(
     proj.z += proj.vz * subDt;
     proj.distanceTraveled += Math.hypot(proj.x - prevX, proj.z - prevZ);
 
-    if (proj.y <= 0 || Math.abs(proj.x) > map.arenaHalf || Math.abs(proj.z) > map.arenaHalf) {
-      proj.y = Math.max(0, proj.y);
+    const groundY = getTerrainHeight(map, proj.x, proj.z);
+    if (proj.y <= groundY || Math.abs(proj.x) > map.arenaHalf || Math.abs(proj.z) > map.arenaHalf) {
+      proj.y = Math.max(groundY, proj.y);
       return { hit: 'ground' };
     }
 
-    if (pointInsideObstacle(proj.x, proj.y, proj.z, map.obstacles)) {
+    if (pointInsideObstacle(proj.x, proj.y, proj.z, map.obstacles, map)) {
       return { hit: 'obstacle' };
     }
 
     for (const tank of tanks) {
       if (!tank.alive || tank.id === proj.ownerId || tank.team === proj.team) continue;
-      if (proj.y < 0 || proj.y > TANK_HEIGHT + 0.35) continue;
+      const tankY = getTerrainHeight(map, tank.x, tank.z);
+      if (proj.y < tankY - 0.15 || proj.y > tankY + TANK_HEIGHT + 0.4) continue;
       const r = TANK_CLASSES[tank.tankClass].radius + 0.35;
       const dx = proj.x - tank.x;
       const dz = proj.z - tank.z;
