@@ -4,6 +4,7 @@ import {
   CAPTURE_KILL_BONUS,
   CAPTURE_POINTS_TO_WIN,
   COUNTDOWN_SECONDS,
+  ENGINE_BROKEN_REPAIR_SECONDS,
   FLAG_CAPTURE_SPEED,
   FLAG_POINTS_PER_SECOND,
   KILLS_TO_WIN_1V1,
@@ -23,6 +24,7 @@ import {
   ROCKET_SPEED,
   ROCKET_SPREAD_RAD,
   SHELL_MAX_TTL,
+  SPAWN_PROTECTION_SECONDS,
   TANK_CLASSES,
   TICK_DT,
   TICK_RATE,
@@ -33,6 +35,8 @@ import {
   normalizeAngle,
   pointInsideObstacle,
   resolveArmorImpact,
+  resolveTankCollisions,
+  resolveTankToTankCollisions,
   stepProjectile,
   stepTankMotion,
   type FlagState,
@@ -65,6 +69,22 @@ export interface ConnectedPlayer {
 interface PendingRocketSalvo {
   remaining: number;
   timer: number;
+}
+
+interface BotBrain {
+  lane: number;
+  assignedFlagIdx: number;
+  currentTargetId: string | null;
+  targetLockTimer: number;
+  lastAttackerId: string | null;
+  attackerMemoryTimer: number;
+  repairDelayTimer: number;
+  lastCheckX: number;
+  lastCheckZ: number;
+  stuckCheckTimer: number;
+  unstickTimer: number;
+  unstickTurnDir: number;
+  aimJitter: number;
 }
 
 const DEFAULT_INPUT: PlayerInput = {
@@ -111,7 +131,7 @@ export class GameRoom {
   private readonly clients = new Map<string, ConnectedPlayer>();
   private readonly tanks = new Map<string, TankState>();
   private readonly inputs = new Map<string, PlayerInput>();
-  private readonly botLanes = new Map<string, number>();
+  private readonly botBrains = new Map<string, BotBrain>();
   private readonly rocketSalvos = new Map<string, PendingRocketSalvo>();
   private readonly playerClassStats = new Map<
     string,
@@ -162,7 +182,19 @@ export class GameRoom {
       contested: false,
     }));
 
-    this.loopHandle = setInterval(() => this.tick(), 1000 / TICK_RATE);
+    this.loopHandle = setInterval(() => {
+      try {
+        this.tick();
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            event: 'room_tick_error',
+            roomId: this.roomId,
+            error: (err as Error).message,
+          })
+        );
+      }
+    }, 1000 / TICK_RATE);
   }
 
   public get humanCount(): number {
@@ -226,7 +258,7 @@ export class GameRoom {
       if (botToReplace) {
         this.tanks.delete(botToReplace.id);
         this.inputs.delete(botToReplace.id);
-        this.botLanes.delete(botToReplace.id);
+        this.botBrains.delete(botToReplace.id);
         this.rocketSalvos.delete(botToReplace.id);
       }
     }
@@ -331,6 +363,7 @@ export class GameRoom {
       modules: createHealthyModules(),
       alive: true,
       respawnRemaining: 0,
+      spawnProtection: SPAWN_PROTECTION_SECONDS,
       kills: 0,
       deaths: 0,
       damageDealt: 0,
@@ -396,14 +429,28 @@ export class GameRoom {
     this.botCounter++;
     const spawn = this.getSpawnPoint(team, slotIndex);
     const bot = this.createTank(botId, name, team, tankClass, spawn, true);
-    bot.reloadRemaining = 0.6 + Math.random() * 0.8;
+    bot.reloadRemaining = 0.8 + Math.random() * 1.1;
     this.tanks.set(botId, bot);
     const lanes = [-1, 1, 0];
-    this.botLanes.set(botId, lanes[slotIndex % lanes.length]);
+    this.botBrains.set(botId, {
+      lane: lanes[slotIndex % lanes.length],
+      assignedFlagIdx: slotIndex % Math.max(1, this.flags.length),
+      currentTargetId: null,
+      targetLockTimer: 0,
+      lastAttackerId: null,
+      attackerMemoryTimer: 0,
+      repairDelayTimer: 0,
+      lastCheckX: spawn.x,
+      lastCheckZ: spawn.z,
+      stuckCheckTimer: 1.0,
+      unstickTimer: 0,
+      unstickTurnDir: slotIndex % 2 === 0 ? 1 : -1,
+      aimJitter: (Math.random() - 0.5) * 0.055,
+    });
   }
 
   private getSpawnPoint(team: Team, slotIndex: number): { x: number; z: number; yaw: number } {
-    const offsets = [-18, 18, -36, 36, -9, 9, 0];
+    const offsets = [-20, 20, -38, 38, -10, 10, 0];
     const x = offsets[slotIndex % offsets.length];
     if (team === 'allies') {
       return { x, z: this.map.alliesSpawnZ, yaw: Math.PI };
@@ -412,7 +459,8 @@ export class GameRoom {
   }
 
   private hasLineOfSight(x1: number, z1: number, x2: number, z2: number, height: number): boolean {
-    const steps = 12;
+    const dist = Math.hypot(x2 - x1, z2 - z1);
+    const steps = Math.max(8, Math.min(28, Math.ceil(dist / 3.5)));
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const px = x1 + (x2 - x1) * t;
@@ -424,60 +472,256 @@ export class GameRoom {
     return true;
   }
 
+  private isRayBlocked(bot: TankState, angle: number, maxDist: number): boolean {
+    const r = TANK_CLASSES[bot.tankClass].radius + 0.65;
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+    for (let d = 2.4; d <= maxDist; d += 2.2) {
+      const px = bot.x + sinA * d;
+      const pz = bot.z + cosA * d;
+      if (Math.abs(px) > this.map.arenaHalf - r || Math.abs(pz) > this.map.arenaHalf - r) {
+        return true;
+      }
+      if (pointInsideObstacle(px, 0.9, pz, this.map.obstacles)) {
+        return true;
+      }
+      // Check slightly left & right whiskers for hull width clearance
+      const wx = cosA * (r * 0.72);
+      const wz = -sinA * (r * 0.72);
+      if (
+        pointInsideObstacle(px + wx, 0.9, pz + wz, this.map.obstacles) ||
+        pointInsideObstacle(px - wx, 0.9, pz - wz, this.map.obstacles)
+      ) {
+        return true;
+      }
+    }
+    // Also avoid ramming straight into another alive tank right in front!
+    for (const other of this.tanks.values()) {
+      if (!other.alive || other.id === bot.id) continue;
+      const dx = other.x - bot.x;
+      const dz = other.z - bot.z;
+      const dist = Math.hypot(dx, dz);
+      const safeDist = r + TANK_CLASSES[other.tankClass].radius + 2.2;
+      if (dist < safeDist) {
+        const angDiff = Math.abs(normalizeAngle(Math.atan2(dx, dz) - angle));
+        if (angDiff < 0.42) return true;
+      }
+    }
+    return false;
+  }
+
   private computeBotInput(bot: TankState): PlayerInput {
     const spec = getEffectiveTankSpec(bot.tankClass, getBalanceConfig());
+    let brain = this.botBrains.get(bot.id);
+    if (!brain) {
+      brain = {
+        lane: 0,
+        assignedFlagIdx: 0,
+        currentTargetId: null,
+        targetLockTimer: 0,
+        lastAttackerId: null,
+        attackerMemoryTimer: 0,
+        repairDelayTimer: 0,
+        lastCheckX: bot.x,
+        lastCheckZ: bot.z,
+        stuckCheckTimer: 1.0,
+        unstickTimer: 0,
+        unstickTurnDir: 1,
+        aimJitter: 0,
+      };
+      this.botBrains.set(bot.id, brain);
+    }
+
+    brain.targetLockTimer = Math.max(0, brain.targetLockTimer - TICK_DT);
+    brain.attackerMemoryTimer = Math.max(0, brain.attackerMemoryTimer - TICK_DT);
+    if (brain.attackerMemoryTimer <= 0) brain.lastAttackerId = null;
+
+    const immobilized = bot.modules.tracks === 'broken' || bot.modules.engine === 'broken';
+
+    // -------------------------------------------------------------------------
+    // 1. FAIR STRICT LINE-OF-SIGHT TARGETING (no wall-hack snapping onto human!)
+    // -------------------------------------------------------------------------
+    const MAX_SPOT_DIST = 92;
     let target: TankState | null = null;
-    let bestScore = Infinity;
 
-    for (const other of this.tanks.values()) {
-      if (!other.alive || other.team === bot.team) continue;
-      const dist = Math.hypot(other.x - bot.x, other.z - bot.z);
-      const losBonus = this.hasLineOfSight(bot.x, bot.z, other.x, other.z, spec.muzzleHeight) ? 0 : 45;
-      const score = dist + losBonus;
-      if (score < bestScore) {
-        bestScore = score;
-        target = other;
+    // Keep current locked target while alive & visible (prevents abrupt switching from bot -> human!)
+    if (brain.currentTargetId && brain.targetLockTimer > 0) {
+      const existing = this.tanks.get(brain.currentTargetId);
+      if (
+        existing &&
+        existing.alive &&
+        existing.team !== bot.team &&
+        existing.spawnProtection <= 0
+      ) {
+        const d = Math.hypot(existing.x - bot.x, existing.z - bot.z);
+        if (d <= MAX_SPOT_DIST && this.hasLineOfSight(bot.x, bot.z, existing.x, existing.z, spec.muzzleHeight)) {
+          target = existing;
+        }
       }
     }
 
-    const lane = this.botLanes.get(bot.id) ?? 0;
-    let goalX = lane * 26 + Math.sin(this.tickCount * 0.016 + lane * 2) * 14;
-    let goalZ =
-      bot.team === 'axis'
-        ? -20 + Math.cos(this.tickCount * 0.014) * 18
-        : 20 - Math.cos(this.tickCount * 0.014) * 18;
+    // Otherwise acquire ONLY from enemies with actual clear Line of Sight!
+    if (!target) {
+      let bestScore = Infinity;
+      for (const other of this.tanks.values()) {
+        if (!other.alive || other.team === bot.team || other.spawnProtection > 0) continue;
+        const dist = Math.hypot(other.x - bot.x, other.z - bot.z);
+        if (dist > MAX_SPOT_DIST) continue;
+        if (!this.hasLineOfSight(bot.x, bot.z, other.x, other.z, spec.muzzleHeight)) continue;
 
-    // In Capture mode, bots prioritize unowned/enemy flags!
+        // Slight priority to whoever actually shot this bot; zero anti-human bias!
+        const retaliationBonus = other.id === brain.lastAttackerId ? -22 : 0;
+        const score = dist + retaliationBonus;
+        if (score < bestScore) {
+          bestScore = score;
+          target = other;
+        }
+      }
+
+      if (target) {
+        brain.currentTargetId = target.id;
+        brain.targetLockTimer = 3.6;
+        brain.aimJitter = (Math.random() - 0.5) * 0.065;
+      } else {
+        brain.currentTargetId = null;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. OBJECTIVE & FLAG CAPTURE NAVIGATION (Bots actually cap & hold flags!)
+    // -------------------------------------------------------------------------
+    let goalX = brain.lane * 28;
+    let goalZ = bot.team === 'axis' ? -14 : 14;
+    let holdingFlag = false;
+
     if (this.gameType === 'capture' && this.flags.length > 0) {
-      const unowned = this.flags.filter((f) => f.owner !== bot.team);
-      const desiredFlag =
-        unowned.length > 0
-          ? unowned[Math.abs(lane + this.tickCount % 1) % unowned.length]
-          : this.flags[Math.abs(lane) % this.flags.length];
-      if (desiredFlag) {
-        goalX = desiredFlag.x + Math.sin(this.tickCount * 0.03 + lane) * 4;
-        goalZ = desiredFlag.z + Math.cos(this.tickCount * 0.03 + lane) * 4;
+      // Pick assigned flag if unowned/enemy, otherwise nearest unowned/contested flag
+      let desiredFlag: FlagState | null = null;
+      const assigned = this.flags[brain.assignedFlagIdx % this.flags.length];
+      if (assigned && (assigned.owner !== bot.team || assigned.contested)) {
+        desiredFlag = assigned;
+      } else {
+        let bestFlagDist = Infinity;
+        for (const f of this.flags) {
+          if (f.owner === bot.team && !f.contested) continue;
+          const fd = Math.hypot(f.x - bot.x, f.z - bot.z);
+          if (fd < bestFlagDist) {
+            bestFlagDist = fd;
+            desiredFlag = f;
+          }
+        }
       }
-    } else if (target) {
-      const distToTarget = Math.hypot(target.x - bot.x, target.z - bot.z);
-      if (distToTarget > 50) {
-        goalX = target.x * 0.5 + goalX * 0.5;
-        goalZ = target.z * 0.5 + goalZ * 0.5;
+
+      if (desiredFlag) {
+        goalX = desiredFlag.x;
+        goalZ = desiredFlag.z;
+        const distToFlag = Math.hypot(desiredFlag.x - bot.x, desiredFlag.z - bot.z);
+        // Inside capture ring and still capping -> HOLD inside the circle to finish capturing!
+        if (distToFlag <= desiredFlag.radius * 0.72 && desiredFlag.owner !== bot.team) {
+          holdingFlag = true;
+        }
+      } else {
+        // All 3 flags owned -> defend assigned flag perimeter!
+        const defFlag = assigned ?? this.flags[0];
+        goalX = defFlag.x;
+        goalZ = defFlag.z + (bot.team === 'axis' ? 12 : -12);
+        if (Math.hypot(goalX - bot.x, goalZ - bot.z) < 8) {
+          holdingFlag = true;
+        }
+      }
+    } else {
+      // Elimination mode: patrol active mid lanes cleanly (move toward nearest visible enemy if far)
+      if (target) {
+        const distToTarget = Math.hypot(target.x - bot.x, target.z - bot.z);
+        if (distToTarget > 48) {
+          goalX = target.x;
+          goalZ = target.z;
+        } else {
+          holdingFlag = true; // Stop/angle at good combat distance
+        }
+      } else {
+        goalX = brain.lane * 30 + Math.sin(this.tickCount * 0.008 + brain.lane * 2) * 10;
+        goalZ = (bot.team === 'axis' ? 14 : -14) + Math.cos(this.tickCount * 0.007 + brain.lane) * 14;
       }
     }
 
-    const probeX = bot.x + Math.sin(bot.bodyYaw) * 6.5;
-    const probeZ = bot.z + Math.cos(bot.bodyYaw) * 6.5;
-    const blockedAhead = pointInsideObstacle(probeX, 1.0, probeZ, this.map.obstacles);
+    // -------------------------------------------------------------------------
+    // 3. 5-RAY WHISKER OBSTACLE AVOIDANCE + STUCK ESCAPE RECOVERY
+    // -------------------------------------------------------------------------
+    let throttle = 0;
+    let turn = 0;
 
-    const desiredYaw = Math.atan2(goalX - bot.x, goalZ - bot.z);
-    const yawDiff = normalizeAngle(desiredYaw - bot.bodyYaw);
+    if (!immobilized) {
+      // Detect if wedged against an obstacle when trying to move
+      brain.stuckCheckTimer -= TICK_DT;
+      if (brain.stuckCheckTimer <= 0) {
+        brain.stuckCheckTimer = 1.0;
+        const moved = Math.hypot(bot.x - brain.lastCheckX, bot.z - brain.lastCheckZ);
+        brain.lastCheckX = bot.x;
+        brain.lastCheckZ = bot.z;
+        if (!holdingFlag && moved < 0.75 && brain.unstickTimer <= 0) {
+          brain.unstickTimer = 1.35;
+          brain.unstickTurnDir = -brain.unstickTurnDir;
+        }
+      }
 
-    let throttle = blockedAhead ? -0.45 : 0.72;
-    let turn = blockedAhead ? 0.95 : Math.abs(yawDiff) > 0.14 ? Math.sign(yawDiff) * 0.85 : 0;
+      if (brain.unstickTimer > 0) {
+        brain.unstickTimer = Math.max(0, brain.unstickTimer - TICK_DT);
+        throttle = -0.85;
+        turn = brain.unstickTurnDir * 0.95;
+      } else if (holdingFlag) {
+        // Hold position inside flag / firing position; angle hull toward target!
+        throttle = 0;
+        if (target) {
+          const toTargetYaw = Math.atan2(target.x - bot.x, target.z - bot.z);
+          const desiredHull = !spec.hasTurret
+            ? toTargetYaw
+            : bot.tankClass === 'heavy'
+              ? normalizeAngle(toTargetYaw + 0.48)
+              : toTargetYaw;
+          const err = normalizeAngle(desiredHull - bot.bodyYaw);
+          turn = Math.abs(err) > 0.12 ? Math.sign(err) * 0.7 : 0;
+        }
+      } else {
+        const directGoalYaw = Math.atan2(goalX - bot.x, goalZ - bot.z);
+        const whiskerOffsets = [0, 0.42, -0.42, 0.92, -0.92, 1.45, -1.45];
+        let chosenYaw = directGoalYaw;
+        let foundClear = false;
 
-    let turretYaw = bot.turretYaw;
-    let barrelPitch = 0.02;
+        for (const off of whiskerOffsets) {
+          const cand = normalizeAngle(directGoalYaw + off);
+          if (!this.isRayBlocked(bot, cand, 8.8)) {
+            chosenYaw = cand;
+            foundClear = true;
+            break;
+          }
+        }
+
+        if (!foundClear) {
+          // Boxed in ahead -> trigger clean reverse-turn escape!
+          brain.unstickTimer = 1.1;
+          brain.unstickTurnDir = Math.random() > 0.5 ? 1 : -1;
+          throttle = -0.8;
+          turn = brain.unstickTurnDir;
+        } else {
+          const yawDiff = normalizeAngle(chosenYaw - bot.bodyYaw);
+          if (Math.abs(yawDiff) > 1.25) {
+            // Pivot first before driving into wall
+            throttle = 0.15;
+            turn = Math.sign(yawDiff) * 0.95;
+          } else {
+            throttle = Math.abs(yawDiff) > 0.55 ? 0.52 : 0.86;
+            turn = Math.abs(yawDiff) > 0.1 ? clamp(yawDiff * 1.4, -0.9, 0.9) : 0;
+          }
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. TURRET AIMING & FAIR FIRING
+    // -------------------------------------------------------------------------
+    let turretYaw = bot.bodyYaw;
+    let barrelPitch = 0.01;
     let fire = false;
     let fireRockets = false;
 
@@ -485,42 +729,47 @@ export class GameRoom {
       const dx = target.x - bot.x;
       const dz = target.z - bot.z;
       const dist = Math.hypot(dx, dz);
-      turretYaw = Math.atan2(dx, dz);
+      turretYaw = normalizeAngle(Math.atan2(dx, dz) + brain.aimJitter);
       barrelPitch = clamp(
         Math.asin(clamp((dist * spec.shellGravity) / (spec.shellSpeed * spec.shellSpeed * 2), 0, 0.35)),
         -0.08,
         0.32
       );
-      const hasLos = this.hasLineOfSight(bot.x, bot.z, target.x, target.z, spec.muzzleHeight);
-      if (hasLos && dist < 56) {
-        if (!spec.hasTurret) {
-          // Turretless TD must point whole hull at target!
-          const hullErr = normalizeAngle(turretYaw - bot.bodyYaw);
-          throttle = dist > 42 ? 0.3 : 0;
-          turn = Math.abs(hullErr) > 0.08 ? Math.sign(hullErr) * 0.9 : 0;
-        } else if (bot.tankClass === 'heavy') {
-          // Heavy angles hull ~28 deg for sidescraping!
-          const angleTarget = normalizeAngle(turretYaw + 0.5);
-          const hullErr = normalizeAngle(angleTarget - bot.bodyYaw);
-          throttle = 0.15;
-          turn = Math.abs(hullErr) > 0.12 ? Math.sign(hullErr) * 0.65 : 0;
+
+      // If TD has a visible target and isn't actively escaping an obstacle, turn hull to bring gun on target
+      if (!spec.hasTurret && !immobilized && brain.unstickTimer <= 0 && dist < 64) {
+        const hullErr = normalizeAngle(turretYaw - bot.bodyYaw);
+        if (Math.abs(hullErr) > 0.16) {
+          throttle = holdingFlag ? 0 : 0.15;
+          turn = Math.sign(hullErr) * 0.9;
         }
       }
+
       const aimError = Math.abs(normalizeAngle(turretYaw - bot.turretYaw));
-      fire = hasLos && aimError < 0.14 && bot.reloadRemaining <= 0 && dist < 95;
+      fire = aimError < 0.12 && bot.reloadRemaining <= 0 && dist < MAX_SPOT_DIST;
       fireRockets =
         spec.hasRockets &&
-        hasLos &&
-        aimError < 0.22 &&
+        aimError < 0.2 &&
         bot.rocketCooldown <= 0 &&
         dist > 18 &&
-        dist < 62;
+        dist < 60;
     }
 
+    // Realistic 2.2s bot reaction delay before using Repair Kit (so breaking tracks/engine visibly stops them!)
     const needRepair =
       bot.modules.tracks === 'broken' ||
-      bot.modules.gun === 'broken' ||
-      bot.modules.engine === 'broken';
+      bot.modules.engine === 'broken' ||
+      bot.modules.gun === 'broken';
+    let triggerRepair = false;
+    if (needRepair && bot.repairKitCooldown <= 0) {
+      brain.repairDelayTimer += TICK_DT;
+      if (brain.repairDelayTimer >= 2.2) {
+        triggerRepair = true;
+        brain.repairDelayTimer = 0;
+      }
+    } else {
+      brain.repairDelayTimer = 0;
+    }
 
     return {
       seq: this.tickCount,
@@ -530,20 +779,20 @@ export class GameRoom {
       barrelPitch,
       fire,
       fireRockets,
-      repair: needRepair && bot.repairKitCooldown <= 0,
+      repair: triggerRepair,
     };
   }
 
   private applyModuleDamage(tank: TankState, mod: ModuleName, severe: boolean): void {
     const m = tank.modules;
     if (mod === 'tracks') {
-      // Hitting tracks breaks them immediately -> TOTAL immobilization until repaired!
       m.tracks = 'broken';
       m.tracksTimer = TRACKS_BROKEN_REPAIR_SECONDS;
       tank.speed = 0;
     } else if (mod === 'engine') {
       m.engine = severe || m.engine === 'damaged' ? 'broken' : 'damaged';
-      m.engineTimer = MODULE_AUTO_REPAIR_SECONDS;
+      m.engineTimer = m.engine === 'broken' ? ENGINE_BROKEN_REPAIR_SECONDS : MODULE_AUTO_REPAIR_SECONDS;
+      if (m.engine === 'broken') tank.speed = 0;
     } else if (mod === 'gun') {
       m.gun = severe || m.gun === 'damaged' ? 'broken' : 'damaged';
       m.gunTimer = MODULE_AUTO_REPAIR_SECONDS;
@@ -687,6 +936,9 @@ export class GameRoom {
       if (this.countdownRemaining <= 0) {
         this.status = 'playing';
         this.matchStartTime = Date.now();
+        for (const t of tankList) {
+          t.spawnProtection = SPAWN_PROTECTION_SECONDS;
+        }
         this.onChange();
       }
     } else if (this.status === 'playing') {
@@ -699,15 +951,20 @@ export class GameRoom {
         if (!tank.alive) {
           tank.respawnRemaining = Math.max(0, tank.respawnRemaining - TICK_DT);
           if (tank.respawnRemaining <= 0) {
-            const sp = this.getSpawnPoint(tank.team, Math.floor(Math.random() * 5));
+            const sp = this.getSpawnPoint(tank.team, Math.floor(Math.random() * 6));
             tank.x = sp.x;
             tank.z = sp.z;
             tank.bodyYaw = sp.yaw;
             this.applyClassToTank(tank, tank.pendingClass);
             tank.reloadRemaining = 0.5;
+            tank.spawnProtection = SPAWN_PROTECTION_SECONDS;
             tank.alive = true;
           }
           continue;
+        }
+
+        if (tank.spawnProtection > 0) {
+          tank.spawnProtection = Math.max(0, tank.spawnProtection - TICK_DT);
         }
 
         const balance = getBalanceConfig();
@@ -733,13 +990,38 @@ export class GameRoom {
 
         stepTankMotion(tank, input, TICK_DT, this.map, balance);
 
-        // Main cannon fire
+        // Main cannon fire + physical hull recoil impulse!
         if (input.fire && tank.reloadRemaining <= 0) {
           const gunReloadMult =
             tank.modules.gun === 'broken' ? 1.85 : tank.modules.gun === 'damaged' ? 1.45 : 1;
           const reloadTime = spec.reloadSeconds * gunReloadMult;
           tank.reloadTotal = reloadTime;
           tank.reloadRemaining = reloadTime;
+
+          // Physical cannon recoil kickback along barrel firing vector!
+          const relFireYaw = normalizeAngle(tank.turretYaw - tank.bodyYaw);
+          const recoilImpulse =
+            tank.tankClass === 'heavy'
+              ? 2.8
+              : tank.tankClass === 'td'
+                ? 2.6
+                : tank.tankClass === 'medium'
+                  ? 1.65
+                  : 0.22;
+          const canMove = tank.modules.tracks !== 'broken' && tank.modules.engine !== 'broken';
+          if (canMove) {
+            tank.speed = clamp(
+              tank.speed - Math.cos(relFireYaw) * recoilImpulse,
+              -spec.reverseSpeed,
+              spec.forwardSpeed
+            );
+            const nudge = recoilImpulse * 0.085;
+            const nx = tank.x - Math.sin(tank.turretYaw) * nudge;
+            const nz = tank.z - Math.cos(tank.turretYaw) * nudge;
+            const resolved = resolveTankCollisions(nx, nz, spec.radius, this.map);
+            tank.x = resolved.x;
+            tank.z = resolved.z;
+          }
 
           const spread =
             tank.modules.gun === 'broken' ? 0.06 : tank.modules.gun === 'damaged' ? 0.028 : 0.003;
@@ -787,6 +1069,9 @@ export class GameRoom {
         }
       }
 
+      // Solid mass-weighted tank-to-tank collisions!
+      resolveTankToTankCollisions(tankList, this.map);
+
       // Step projectiles
       const surviving: ProjectileState[] = [];
       for (const proj of this.projectiles) {
@@ -798,6 +1083,33 @@ export class GameRoom {
 
         if (res.hit === 'tank' && res.target) {
           const target = res.target;
+
+          // 2-second Spawn Protection: completely invulnerable!
+          if (target.spawnProtection > 0) {
+            events.push({
+              projectileId: proj.id,
+              projectileKind: proj.kind,
+              x: proj.x,
+              y: proj.y,
+              z: proj.z,
+              kind: 'tank',
+              outcome: 'non_pen',
+              zone: 'front',
+              targetId: target.id,
+              attackerId: proj.ownerId,
+              damage: 0,
+              destroyed: false,
+            });
+            continue;
+          }
+
+          // Let bot brain remember who hit it for fair retaliation
+          const targetBrain = this.botBrains.get(target.id);
+          if (targetBrain) {
+            targetBrain.lastAttackerId = proj.ownerId;
+            targetBrain.attackerMemoryTimer = 5.0;
+          }
+
           const armor = resolveArmorImpact(proj, target, getBalanceConfig());
 
           if (armor.outcome === 'ricochet') {
@@ -1011,7 +1323,7 @@ export class GameRoom {
   private broadcast(msg: ServerMessage): void {
     const payload = JSON.stringify(msg);
     for (const client of this.clients.values()) {
-      if (client.ws.readyState === client.ws.OPEN) {
+      if (client.ws.readyState === client.ws.OPEN && client.ws.bufferedAmount < 64_000) {
         client.ws.send(payload);
       }
     }

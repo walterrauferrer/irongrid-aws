@@ -2,16 +2,17 @@
 <html lang="es">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>IronGrid — Wunderwaffe 3D Tank Battle (AWS)</title>
     <style>
-      * { box-sizing: border-box; }
+      * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
       html, body, #root {
         margin: 0;
         padding: 0;
         width: 100%;
         min-height: 100%;
         background: #020617;
+        touch-action: manipulation;
       }
       @keyframes irongridPulse {
         0%, 100% { opacity: 1; filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.9)); }

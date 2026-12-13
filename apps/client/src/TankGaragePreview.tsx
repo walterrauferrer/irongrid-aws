@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { TankClass, Team } from '@irongrid/shared';
+import { createBattlefieldEnvMap, getConcretePbr } from './game/pbrTextures';
 import { buildWunderwaffeTank } from './game/tankModels';
 
 interface TankGaragePreviewProps {
@@ -9,8 +10,7 @@ interface TankGaragePreviewProps {
 }
 
 /**
- * Live interactive 3D WoTB-style Garage turntable in the Hangar Lobby.
- * Drag horizontally to orbit the tank 360 degrees.
+ * Live interactive 3D PBR Hangar turntable in the Lobby with PMREM environment reflections.
  */
 export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -21,59 +21,69 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
     if (!container) return;
 
     const w = container.clientWidth || 560;
-    const h = container.clientHeight || 290;
+    const h = container.clientHeight || 295;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0c1320);
-    scene.fog = new THREE.Fog(0x0c1320, 14, 34);
+    scene.background = new THREE.Color(0x161f2e);
+    scene.fog = new THREE.Fog(0x161f2e, 16, 38);
 
-    const camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 80);
+    const camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 80);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setSize(w, h);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.25;
+    renderer.toneMappingExposure = 1.32;
     container.appendChild(renderer.domElement);
 
-    // Dramatic military hangar spotlighting
-    scene.add(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.85));
+    const envMap = createBattlefieldEnvMap(renderer, true);
+    scene.environment = envMap;
 
-    const keyLight = new THREE.SpotLight(0xfff1d6, 55, 30, Math.PI / 4, 0.45, 1.3);
-    keyLight.position.set(6.5, 9.5, 7.5);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    scene.add(keyLight);
+    scene.add(new THREE.HemisphereLight(0xf1f5f9, 0x33302c, 1.15));
 
-    const rimLight = new THREE.DirectionalLight(team === 'axis' ? 0xf87171 : 0xa3e635, 0.85);
-    rimLight.position.set(-7, 4.5, -6);
+    const sunKey = new THREE.DirectionalLight(0xfff5e0, 2.2);
+    sunKey.position.set(8.5, 11.5, 8.5);
+    sunKey.castShadow = true;
+    sunKey.shadow.mapSize.set(1024, 1024);
+    sunKey.shadow.bias = -0.0005;
+    scene.add(sunKey);
+
+    const rimLight = new THREE.DirectionalLight(team === 'axis' ? 0xfca5a5 : 0xbef264, 0.85);
+    rimLight.position.set(-8.5, 5.5, -7.5);
     scene.add(rimLight);
 
-    // Armored concrete hangar floor + rotating turntable ring
+    const concrete = getConcretePbr();
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(18, 40),
-      new THREE.MeshStandardMaterial({ color: 0x161f2e, roughness: 0.85, metalness: 0.15 })
+      new THREE.MeshStandardMaterial({
+        map: concrete.map,
+        bumpMap: concrete.bumpMap,
+        bumpScale: 0.08,
+        color: 0x3f434a,
+        roughness: 0.88,
+        metalness: 0.12,
+      })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
 
     const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(4.3, 4.7, 0.22, 36),
-      new THREE.MeshStandardMaterial({ color: 0x243044, roughness: 0.65, metalness: 0.45 })
+      new THREE.CylinderGeometry(4.4, 4.8, 0.22, 36),
+      new THREE.MeshStandardMaterial({ color: 0x2a313c, roughness: 0.65, metalness: 0.5 })
     );
     pedestal.position.y = 0.11;
     pedestal.receiveShadow = true;
     scene.add(pedestal);
 
     const glowRing = new THREE.Mesh(
-      new THREE.RingGeometry(4.2, 4.38, 48),
+      new THREE.RingGeometry(4.3, 4.46, 48),
       new THREE.MeshBasicMaterial({
         color: team === 'axis' ? 0xef4444 : 0x84cc16,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.8,
+        opacity: 0.78,
       })
     );
     glowRing.rotation.x = -Math.PI / 2;
@@ -85,7 +95,7 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
     scene.add(rig.root);
 
     const camDist = tankClass === 'heavy' ? 10.6 : tankClass === 'light' ? 7.2 : 8.8;
-    const camY = tankClass === 'heavy' ? 3.8 : 2.95;
+    const camY = tankClass === 'heavy' ? 3.85 : 2.95;
 
     const onDown = (e: MouseEvent): void => {
       orbitRef.current.dragging = true;
@@ -102,7 +112,7 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
     };
     const onResize = (): void => {
       const nw = container.clientWidth || 560;
-      const nh = container.clientHeight || 290;
+      const nh = container.clientHeight || 295;
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
@@ -122,11 +132,10 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
       last = now;
 
       if (!orbitRef.current.dragging) {
-        orbitRef.current.yaw += dt * 0.34;
+        orbitRef.current.yaw += dt * 0.3;
       }
-      // Gentle turret sweep showcase for turreted classes
       if (tankClass !== 'td') {
-        rig.turretPivot.rotation.y = Math.sin(now * 0.00055) * 0.28;
+        rig.turretPivot.rotation.y = Math.sin(now * 0.0005) * 0.26;
       }
 
       const yaw = orbitRef.current.yaw;
@@ -138,6 +147,7 @@ export function TankGaragePreview({ tankClass, team }: TankGaragePreviewProps): 
 
     return () => {
       cancelAnimationFrame(raf);
+      envMap.dispose();
       renderer.domElement.removeEventListener('mousedown', onDown);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);

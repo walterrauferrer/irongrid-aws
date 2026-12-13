@@ -28,6 +28,24 @@ const PORT = Number(process.env.PORT || 8080);
 const ORIGIN_VERIFY_SECRET = process.env.ORIGIN_VERIFY_SECRET || '';
 const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || '';
 const COGNITO_CLIENT_ID = process.env.COGNITO_CLIENT_ID || '';
+const MAX_CONNECTIONS_PER_NODE = 150;
+const MAX_WS_MESSAGES_PER_SEC = 45;
+
+function logEvent(
+  level: 'INFO' | 'WARN' | 'ERROR',
+  event: string,
+  details?: Record<string, unknown>
+): void {
+  const payload = JSON.stringify({
+    ts: new Date().toISOString(),
+    level,
+    event,
+    ...(details ?? {}),
+  });
+  if (level === 'ERROR') console.error(payload);
+  else if (level === 'WARN') console.warn(payload);
+  else console.log(payload);
+}
 
 const jwtVerifier =
   COGNITO_USER_POOL_ID && COGNITO_CLIENT_ID
@@ -113,8 +131,17 @@ server.on('upgrade', async (req, socket, head) => {
       return;
     }
 
+    // Anti-DoS guard: cap total concurrent WebSocket sessions per Fargate task
+    if (activeSessions.size >= MAX_CONNECTIONS_PER_NODE) {
+      logEvent('WARN', 'ws_connection_limit_reached', { activeSockets: activeSessions.size });
+      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     // Defense-in-depth: ensure traffic came via CloudFront when configured
     if (ORIGIN_VERIFY_SECRET && req.headers['x-origin-verify'] !== ORIGIN_VERIFY_SECRET) {
+      logEvent('WARN', 'ws_origin_verify_rejected', { remote: req.socket.remoteAddress });
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
@@ -148,7 +175,7 @@ server.on('upgrade', async (req, socket, head) => {
       wss.emit('connection', ws, { playerId, email, callsign });
     });
   } catch (err) {
-    console.warn('[ws] Upgrade rejected:', (err as Error).message);
+    logEvent('WARN', 'ws_upgrade_rejected', { reason: (err as Error).message });
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
   }
@@ -158,9 +185,13 @@ interface SessionContext {
   playerId: string;
   email: string;
   callsign: string;
+  rateWindowStart: number;
+  rateMsgCount: number;
+  rateStrikes: number;
 }
 
 const activeSessions = new Map<WebSocket, SessionContext>();
+const socketByPlayerId = new Map<string, WebSocket>();
 
 function broadcastBalanceUpdate(notice?: string): void {
   const cfg = getBalanceConfig();
@@ -174,8 +205,23 @@ function broadcastBalanceUpdate(notice?: string): void {
   }
 }
 
-wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
+wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; callsign: string }) => {
+  // Enforce max 1 active WebSocket session per authenticated Cognito sub (anti-bot flooding!)
+  const previousWs = socketByPlayerId.get(rawCtx.playerId);
+  if (previousWs && previousWs !== ws && previousWs.readyState === previousWs.OPEN) {
+    logEvent('INFO', 'ws_duplicate_session_replaced', { playerId: rawCtx.playerId });
+    send(previousWs, { type: 'error', message: 'Sesión abierta en otra pestaña o dispositivo.' });
+    previousWs.close(4001, 'Replaced by newer session');
+  }
+
+  const ctx: SessionContext = {
+    ...rawCtx,
+    rateWindowStart: Date.now(),
+    rateMsgCount: 0,
+    rateStrikes: 0,
+  };
   activeSessions.set(ws, ctx);
+  socketByPlayerId.set(ctx.playerId, ws);
   roomManager.addLobbyListener(ws);
 
   send(ws, {
@@ -189,6 +235,29 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
   });
 
   ws.on('message', (raw) => {
+    // Per-socket WebSocket rate limiter (45 msg/sec max; normal client sends ~20.5 msg/sec)
+    const now = Date.now();
+    if (now - ctx.rateWindowStart >= 1000) {
+      ctx.rateWindowStart = now;
+      ctx.rateMsgCount = 0;
+      if (ctx.rateStrikes > 0) ctx.rateStrikes--;
+    }
+    ctx.rateMsgCount++;
+    if (ctx.rateMsgCount > MAX_WS_MESSAGES_PER_SEC) {
+      if (ctx.rateMsgCount === MAX_WS_MESSAGES_PER_SEC + 1) {
+        ctx.rateStrikes++;
+        logEvent('WARN', 'ws_rate_limited', {
+          playerId: ctx.playerId,
+          msgCount: ctx.rateMsgCount,
+          strikes: ctx.rateStrikes,
+        });
+      }
+      if (ctx.rateStrikes >= 3) {
+        ws.close(4008, 'Rate limit exceeded');
+      }
+      return;
+    }
+
     let msg: ClientMessage;
     try {
       msg = JSON.parse(raw.toString()) as ClientMessage;
@@ -218,8 +287,9 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
             fillBots: msg.fillBots ?? true,
           }
         );
-        if (!created) {
-          send(ws, { type: 'error', message: 'No se pudo crear la sala' });
+        if (!created.room) {
+          logEvent('WARN', 'room_create_blocked', { playerId: ctx.playerId, reason: created.error });
+          send(ws, { type: 'error', message: created.error || 'No se pudo crear la sala' });
           return;
         }
         send(ws, {
@@ -312,25 +382,53 @@ wss.on('connection', (ws: WebSocket, ctx: SessionContext) => {
   ws.on('close', () => {
     activeSessions.delete(ws);
     roomManager.removeLobbyListener(ws);
-    roomManager.leaveCurrentRoom(ctx.playerId);
+    if (socketByPlayerId.get(ctx.playerId) === ws) {
+      socketByPlayerId.delete(ctx.playerId);
+      roomManager.leaveCurrentRoom(ctx.playerId);
+    }
   });
+});
+
+// Structured 60s operational heartbeat for CloudWatch Logs Insights
+const statsInterval = setInterval(() => {
+  const stats = roomManager.getStats();
+  if (stats.rooms > 0 || activeSessions.size > 0) {
+    const mem = process.memoryUsage();
+    logEvent('INFO', 'server_heartbeat', {
+      rooms: stats.rooms,
+      players: stats.players,
+      sockets: activeSessions.size,
+      rssMb: Math.round(mem.rss / 1_048_576),
+      heapUsedMb: Math.round(mem.heapUsed / 1_048_576),
+      uptimeSec: Math.floor(process.uptime()),
+    });
+  }
+}, 60_000);
+statsInterval.unref();
+
+process.on('uncaughtException', (err) => {
+  logEvent('ERROR', 'uncaught_exception', { message: err.message, stack: err.stack });
+});
+
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  logEvent('ERROR', 'unhandled_rejection', { message: err.message, stack: err.stack });
 });
 
 void Promise.all([loadBalanceConfig(), loadLocalStats()]).finally(() => {
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(
-      JSON.stringify({
-        event: 'server_started',
-        port: PORT,
-        auth: jwtVerifier ? 'cognito' : 'dev-local',
-        region: process.env.AWS_REGION || 'local',
-      })
-    );
+    logEvent('INFO', 'server_started', {
+      port: PORT,
+      auth: jwtVerifier ? 'cognito' : 'dev-local',
+      region: process.env.AWS_REGION || 'local',
+      maxConnections: MAX_CONNECTIONS_PER_NODE,
+    });
   });
 });
 
 function shutdown(signal: string): void {
-  console.log(`[irongrid-game-server] Received ${signal}, shutting down...`);
+  logEvent('INFO', 'server_shutdown', { signal });
+  clearInterval(statsInterval);
   roomManager.disposeAll();
   wss.close();
   server.close(() => process.exit(0));

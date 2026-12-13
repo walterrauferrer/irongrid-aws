@@ -50,6 +50,7 @@ export interface TankState {
   modules: TankModules;
   alive: boolean;
   respawnRemaining: number;
+  spawnProtection: number; // seconds of spawn invulnerability remaining
   kills: number;
   deaths: number;
   damageDealt: number;

@@ -111,44 +111,52 @@ export function stepTankMotion(
 
   let moveMult = 1;
   let turnMult = 1;
-  if (tank.modules.tracks === 'broken') {
-    // Broken tracks: COMPLETE immobilization until repaired (auto-repair or [R] kit)!
+  // Broken tracks OR broken engine -> TOTAL immobilization (0 speed, 0 hull turn) until repaired!
+  if (tank.modules.tracks === 'broken' || tank.modules.engine === 'broken') {
     moveMult = 0;
     turnMult = 0;
     tank.speed = 0;
-  } else if (tank.modules.tracks === 'damaged') {
-    moveMult *= 0.62;
-    turnMult *= 0.65;
-  }
-  if (tank.modules.engine === 'broken') {
-    moveMult *= 0.38;
-  } else if (tank.modules.engine === 'damaged') {
-    moveMult *= 0.65;
+  } else {
+    if (tank.modules.tracks === 'damaged') {
+      moveMult *= 0.62;
+      turnMult *= 0.62;
+    }
+    if (tank.modules.engine === 'damaged') {
+      moveMult *= 0.58;
+      turnMult *= 0.72;
+    }
   }
 
   const turretMult =
     tank.modules.turret === 'broken' ? 0.32 : tank.modules.turret === 'damaged' ? 0.58 : 1;
 
-  // Authentic tank hull traverse (slower when stationary vs neutral-steer feel)
+  // Authentic tracked hull traverse (high grip, slight speed bleed during sharp pivot — no ice sliding!)
+  const turnDrag = Math.abs(turn) > 0.15 ? 0.78 : 1.0;
   tank.bodyYaw = normalizeAngle(tank.bodyYaw + turn * spec.turnSpeed * turnMult * dt);
 
-  // Authentic tank mass & inertia (Lights snappy, Heavies heavy diesel torque!)
+  // Authentic tactical tank mass, diesel torque & crisp tracked ground braking (zero skating!)
   const targetSpeed =
-    (throttle >= 0 ? throttle * spec.forwardSpeed : throttle * spec.reverseSpeed) * moveMult;
+    (throttle >= 0 ? throttle * spec.forwardSpeed : throttle * spec.reverseSpeed) *
+    moveMult *
+    turnDrag;
   const accelRate =
     tank.tankClass === 'light'
-      ? 24
+      ? 14.5
       : tank.tankClass === 'heavy'
-        ? 9.5
+        ? 5.8
         : tank.tankClass === 'td'
-          ? 14.5
-          : 16.5;
-  const decelRate = accelRate * 1.65;
+          ? 8.5
+          : 10.2;
+  // High track friction when braking or coasting so tanks plant firmly instead of sliding!
+  const decelRate = accelRate * 3.4;
 
   if (moveMult === 0) {
     tank.speed = 0;
   } else {
-    const rate = Math.abs(targetSpeed) > Math.abs(tank.speed) ? accelRate : decelRate;
+    const accelerating =
+      Math.sign(targetSpeed) === Math.sign(tank.speed) &&
+      Math.abs(targetSpeed) > Math.abs(tank.speed);
+    const rate = accelerating ? accelRate : decelRate;
     const diff = targetSpeed - tank.speed;
     const maxStep = rate * dt;
     if (Math.abs(diff) <= maxStep) {
@@ -156,15 +164,18 @@ export function stepTankMotion(
     } else {
       tank.speed += Math.sign(diff) * maxStep;
     }
+    // Snap tiny crawl speeds to dead stop
+    if (Math.abs(throttle) < 0.05 && Math.abs(tank.speed) < 0.25) {
+      tank.speed = 0;
+    }
   }
 
   const nextX = tank.x + Math.sin(tank.bodyYaw) * tank.speed * dt;
   const nextZ = tank.z + Math.cos(tank.bodyYaw) * tank.speed * dt;
 
   const resolved = resolveTankCollisions(nextX, nextZ, spec.radius, map);
-  // Dampen speed if ramming into an obstacle or arena wall
   if (Math.hypot(resolved.x - nextX, resolved.z - nextZ) > 0.02) {
-    tank.speed *= 0.4;
+    tank.speed *= 0.25;
   }
   tank.x = resolved.x;
   tank.z = resolved.z;
@@ -401,4 +412,76 @@ export function stepProjectile(
 
   proj.ttl -= dt;
   return { hit: 'none' };
+}
+
+function tankMass(tankClass: TankState['tankClass']): number {
+  if (tankClass === 'heavy') return 3.4;
+  if (tankClass === 'td') return 1.8;
+  if (tankClass === 'medium') return 1.6;
+  return 0.9;
+}
+
+/**
+ * Mass-weighted solid tank-to-tank collision resolution (2 solver passes + obstacle clamp).
+ * Prevents tanks from overlapping/ghosting through each other; Heavies hold ground against Lights!
+ */
+export function resolveTankToTankCollisions(
+  tanks: readonly TankState[],
+  map: MapDefinition = MAPS.fortress
+): void {
+  const alive = tanks.filter((t) => t.alive);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < alive.length; i++) {
+      const a = alive[i];
+      const rA = TANK_CLASSES[a.tankClass].radius;
+      const mA = tankMass(a.tankClass);
+
+      for (let j = i + 1; j < alive.length; j++) {
+        const b = alive[j];
+        const rB = TANK_CLASSES[b.tankClass].radius;
+        const mB = tankMass(b.tankClass);
+        const minDist = rA + rB + 0.15;
+
+        let dx = b.x - a.x;
+        let dz = b.z - a.z;
+        let distSq = dx * dx + dz * dz;
+
+        if (distSq < minDist * minDist) {
+          if (distSq < 1e-6) {
+            dx = 0.01;
+            dz = 0;
+            distSq = 1e-4;
+          }
+          const dist = Math.sqrt(distSq);
+          const overlap = minDist - dist;
+          const nx = dx / dist;
+          const nz = dz / dist;
+
+          // Heavier tank moves proportionally less!
+          const invA = 1 / mA;
+          const invB = 1 / mB;
+          const invSum = invA + invB;
+          const pushA = overlap * (invA / invSum);
+          const pushB = overlap * (invB / invSum);
+
+          a.x -= nx * pushA;
+          a.z -= nz * pushA;
+          b.x += nx * pushB;
+          b.z += nz * pushB;
+
+          // Dampen ramming momentum so tanks thud solidly instead of sliding!
+          a.speed *= 0.55;
+          b.speed *= 0.55;
+
+          // Re-clamp against obstacles & arena bounds so nobody is pushed into a wall
+          const cA = resolveTankCollisions(a.x, a.z, rA, map);
+          a.x = cA.x;
+          a.z = cA.z;
+          const cB = resolveTankCollisions(b.x, b.z, rB, map);
+          b.x = cB.x;
+          b.z = cB.z;
+        }
+      }
+    }
+  }
 }

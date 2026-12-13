@@ -3,14 +3,18 @@ import type { WebSocket } from 'ws';
 import type { GameType, MapId, RoomMode, RoomSummary, ServerMessage, Team } from '@irongrid/shared';
 import { GameRoom, type ConnectedPlayer } from './gameRoom.js';
 
+const MAX_ROOMS_PER_NODE = 20;
+const CREATE_ROOM_COOLDOWN_MS = 8_000;
+
 export class RoomManager {
   private readonly rooms = new Map<string, GameRoom>();
   private readonly playerRoom = new Map<string, string>();
+  private readonly lastRoomCreatedAt = new Map<string, number>();
   private readonly lobbyListeners = new Set<WebSocket>();
   private readonly cleanupHandle: ReturnType<typeof setInterval>;
 
   constructor() {
-    this.cleanupHandle = setInterval(() => this.cleanupEmptyRooms(), 10_000);
+    this.cleanupHandle = setInterval(() => this.cleanupEmptyRooms(), 5_000);
   }
 
   public addLobbyListener(ws: WebSocket): void {
@@ -40,7 +44,18 @@ export class RoomManager {
     name: string,
     creator: ConnectedPlayer,
     options?: { mode?: RoomMode; gameType?: GameType; mapId?: MapId; fillBots?: boolean }
-  ): { room: GameRoom; team: Team } | null {
+  ): { room: GameRoom; team: Team; error?: undefined } | { error: string; room?: undefined } {
+    const now = Date.now();
+    const lastCreated = this.lastRoomCreatedAt.get(creator.id) ?? 0;
+    if (now - lastCreated < CREATE_ROOM_COOLDOWN_MS) {
+      const waitSec = Math.ceil((CREATE_ROOM_COOLDOWN_MS - (now - lastCreated)) / 1000);
+      return { error: `Esperá ${waitSec}s antes de crear otra sala.` };
+    }
+
+    if (this.rooms.size >= MAX_ROOMS_PER_NODE) {
+      return { error: 'Límite de salas activas alcanzado en este servidor. Unite a una sala existente.' };
+    }
+
     this.leaveCurrentRoom(creator.id);
 
     const mode: RoomMode = options?.mode ?? '2v2';
@@ -64,10 +79,22 @@ export class RoomManager {
     if (!team) {
       room.dispose();
       this.rooms.delete(roomId);
-      return null;
+      return { error: 'No se pudo crear la sala.' };
     }
 
+    this.lastRoomCreatedAt.set(creator.id, now);
     this.playerRoom.set(creator.id, roomId);
+    console.log(
+      JSON.stringify({
+        level: 'INFO',
+        event: 'room_created',
+        roomId,
+        mode,
+        gameType,
+        fillBots,
+        activeRooms: this.rooms.size,
+      })
+    );
     this.broadcastRooms();
     return { room, team };
   }
@@ -116,10 +143,19 @@ export class RoomManager {
     const now = Date.now();
     let changed = false;
     for (const [id, room] of this.rooms.entries()) {
-      if (room.isEmptyForTooLong(now) || (room.status === 'finished' && room.humanCount === 0)) {
+      const graceMs = room.status === 'playing' ? 15_000 : 5_000;
+      if (room.isEmptyForTooLong(now, graceMs) || (room.status === 'finished' && room.humanCount === 0)) {
         room.dispose();
         this.rooms.delete(id);
         changed = true;
+        console.log(
+          JSON.stringify({
+            level: 'INFO',
+            event: 'room_cleaned',
+            roomId: id,
+            activeRooms: this.rooms.size,
+          })
+        );
       }
     }
     if (changed) {

@@ -39,6 +39,7 @@ import {
   type RuntimeConfig,
 } from './auth';
 import { LeaderboardPanel } from './LeaderboardPanel';
+import { MobileControls } from './MobileControls';
 import { TankDamageDiagram } from './TankDamageDiagram';
 import { TankGaragePreview } from './TankGaragePreview';
 import { GameWsClient } from './game/wsClient';
@@ -155,15 +156,16 @@ export function App(): React.ReactElement {
     axisScore: 0,
     tankClass: 'medium' as TankClass,
     pendingClass: 'medium' as TankClass,
-    hp: 165,
-    maxHp: 165,
+    hp: 420,
+    maxHp: 420,
     reload: 0,
-    reloadTotal: 2.1,
+    reloadTotal: 3.6,
     rocketCooldown: 0,
     repairCooldown: 0,
     modules: createHealthyModules() as TankModules,
     alive: true,
     respawn: 0,
+    spawnProtection: 0,
     bounces: 0,
     damageDealt: 0,
     damageBlocked: 0,
@@ -182,12 +184,35 @@ export function App(): React.ReactElement {
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [wsError, setWsError] = useState('');
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window
+      : false
+  );
+  const [isCompact, setIsCompact] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 920 || window.innerHeight < 540 : false
+  );
+
+  useEffect(() => {
+    const onResize = (): void => {
+      setIsCompact(window.innerWidth < 920 || window.innerHeight < 540);
+      setIsTouchDevice(
+        window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window
+      );
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const wsRef = useRef<GameWsClient | null>(null);
   const sceneRef = useRef<TankScene | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const gunReticleRef = useRef<HTMLDivElement | null>(null);
+  const lastHudUpdateRef = useRef(0);
   const playerIdRef = useRef('');
+  const activeRoomRef = useRef(activeRoom);
+  const previewClassRef = useRef(previewClass);
   const feedSeqRef = useRef(0);
 
   if (!soundRef.current) {
@@ -197,6 +222,14 @@ export function App(): React.ReactElement {
   useEffect(() => {
     playerIdRef.current = playerId;
   }, [playerId]);
+
+  useEffect(() => {
+    activeRoomRef.current = activeRoom;
+  }, [activeRoom]);
+
+  useEffect(() => {
+    previewClassRef.current = previewClass;
+  }, [previewClass]);
 
   useEffect(() => {
     sceneRef.current?.setBalanceConfig(balanceConfig);
@@ -297,6 +330,19 @@ export function App(): React.ReactElement {
             setIsAdmin(msg.isAdmin);
             setBalanceConfig(msg.balanceConfig);
             setRooms(msg.rooms);
+            // If socket auto-reconnected mid-match, smoothly rejoin the active room if it still exists!
+            if (activeRoomRef.current) {
+              const stillExists = msg.rooms.some((r) => r.roomId === activeRoomRef.current?.roomId);
+              if (stillExists) {
+                wsRef.current?.send({
+                  type: 'join_room',
+                  roomId: activeRoomRef.current.roomId,
+                  callsign: session.callsign,
+                });
+              } else {
+                setActiveRoom(null);
+              }
+            }
             break;
           case 'balance_updated':
             setBalanceConfig(msg.balanceConfig);
@@ -322,37 +368,47 @@ export function App(): React.ReactElement {
               team: msg.team,
             });
             // Pre-select the garage tank class automatically when joining!
-            wsRef.current?.send({ type: 'select_class', tankClass: previewClass });
+            wsRef.current?.send({ type: 'select_class', tankClass: previewClassRef.current });
             break;
           case 'state': {
             sceneRef.current?.applyServerState(msg.tanks, msg.projectiles, msg.flags, msg.events);
             const myId = playerIdRef.current;
             const me = msg.tanks.find((t: TankState) => t.id === myId);
-            setHud({
-              status: msg.status,
-              countdownRemaining: msg.countdownRemaining,
-              timeRemaining: msg.timeRemaining,
-              scoreToWin: msg.scoreToWin,
-              alliesScore: msg.alliesScore,
-              axisScore: msg.axisScore,
-              tankClass: me?.tankClass ?? 'medium',
-              pendingClass: me?.pendingClass ?? 'medium',
-              hp: me?.hp ?? 0,
-              maxHp: me?.maxHp ?? 165,
-              reload: me?.reloadRemaining ?? 0,
-              reloadTotal: me?.reloadTotal ?? 2.1,
-              rocketCooldown: me?.rocketCooldown ?? 0,
-              repairCooldown: me?.repairKitCooldown ?? 0,
-              modules: me?.modules ?? createHealthyModules(),
-              alive: me?.alive ?? false,
-              respawn: me?.respawnRemaining ?? 0,
-              bounces: me?.bounces ?? 0,
-              damageDealt: me?.damageDealt ?? 0,
-              damageBlocked: me?.damageBlocked ?? 0,
-              flagsCaptured: me?.flagsCaptured ?? 0,
-              flags: msg.flags,
-              tanks: msg.tanks,
-            });
+            const nowHud = performance.now();
+            // Always update HUD immediately on status/alive transitions; otherwise cap React HUD renders at 10 Hz
+            if (
+              nowHud - lastHudUpdateRef.current >= 95 ||
+              msg.status !== 'playing' ||
+              !(me?.alive ?? false)
+            ) {
+              lastHudUpdateRef.current = nowHud;
+              setHud({
+                status: msg.status,
+                countdownRemaining: msg.countdownRemaining,
+                timeRemaining: msg.timeRemaining,
+                scoreToWin: msg.scoreToWin,
+                alliesScore: msg.alliesScore,
+                axisScore: msg.axisScore,
+                tankClass: me?.tankClass ?? 'medium',
+                pendingClass: me?.pendingClass ?? 'medium',
+                hp: me?.hp ?? 0,
+                maxHp: me?.maxHp ?? 420,
+                reload: me?.reloadRemaining ?? 0,
+                reloadTotal: me?.reloadTotal ?? 3.6,
+                rocketCooldown: me?.rocketCooldown ?? 0,
+                repairCooldown: me?.repairKitCooldown ?? 0,
+                modules: me?.modules ?? createHealthyModules(),
+                alive: me?.alive ?? false,
+                respawn: me?.respawnRemaining ?? 0,
+                spawnProtection: me?.spawnProtection ?? 0,
+                bounces: me?.bounces ?? 0,
+                damageDealt: me?.damageDealt ?? 0,
+                damageBlocked: me?.damageBlocked ?? 0,
+                flagsCaptured: me?.flagsCaptured ?? 0,
+                flags: msg.flags,
+                tanks: msg.tanks,
+              });
+            }
 
             for (const ev of msg.events as HitEvent[]) {
               if (ev.kind !== 'tank') continue;
@@ -412,7 +468,7 @@ export function App(): React.ReactElement {
       client.disconnect();
       wsRef.current = null;
     };
-  }, [session, fetchLeaderboard, fetchAnalytics]);
+  }, [session]);
 
   useEffect(() => {
     if (!activeRoom || !canvasHostRef.current || !playerId) return;
@@ -423,7 +479,13 @@ export function App(): React.ReactElement {
       soundRef.current!,
       (input) => wsRef.current?.send({ type: 'input', input }),
       (tel) => setReticle(tel),
-      balanceConfig
+      balanceConfig,
+      (xPct, yPct, vis) => {
+        const el = gunReticleRef.current;
+        if (!el) return;
+        el.style.opacity = vis ? '1' : '0';
+        el.style.transform = `translate3d(${xPct}vw, ${yPct}vh, 0) translate(-50%, -50%)`;
+      }
     );
     sceneRef.current = scene;
     return () => {
@@ -530,7 +592,7 @@ export function App(): React.ReactElement {
                 <span>Daño: <strong>{spec.shellDamage}</strong></span>
                 <span>Pen: <strong>{spec.penetrationMm}mm</strong></span>
                 <span>Blind.: <strong>{spec.armorFrontMm}mm</strong></span>
-                <span>Vel: <strong>{Math.round(spec.forwardSpeed * 3.1)} km/h</strong></span>
+                <span>Vel: <strong>{Math.round(spec.forwardSpeed * 4.2)} km/h</strong></span>
                 <span>Rec: <strong>{spec.reloadSeconds}s</strong></span>
               </div>
               {spec.hasRockets && (
@@ -694,28 +756,38 @@ export function App(): React.ReactElement {
     const brokenAlerts: Array<{ text: string; urgent: boolean }> = [];
     if (hud.modules.tracks === 'broken') {
       brokenAlerts.push({
-        text: `⛔ ¡ORUGAS DESTRUIDAS! INMOVILIZADO · REPARANDO ${hud.modules.tracksTimer.toFixed(1)}s · PULSÁ [R]`,
+        text: `⛔ ¡ORUGAS DESTRUIDAS! INMOVILIZADO · ${hud.modules.tracksTimer.toFixed(1)}s · ${isTouchDevice ? '🔧 REP' : '[R]'}`,
+        urgent: true,
+      });
+    }
+    if (hud.modules.engine === 'broken') {
+      brokenAlerts.push({
+        text: `⛔ ¡MOTOR DESTRUIDO! INMOVILIZADO · ${hud.modules.engineTimer.toFixed(1)}s · ${isTouchDevice ? '🔧 REP' : '[R]'}`,
         urgent: true,
       });
     }
     if (hud.modules.gun === 'broken') {
       brokenAlerts.push({
-        text: `⚠️ CAÑÓN DAÑADO (+85% RECARGA · DISPERSIÓN) · ${hud.modules.gunTimer.toFixed(1)}s [R]`,
-        urgent: false,
-      });
-    }
-    if (hud.modules.engine === 'broken') {
-      brokenAlerts.push({
-        text: `🔥 MOTOR AVERIADO (-62% VELOCIDAD) · ${hud.modules.engineTimer.toFixed(1)}s [R]`,
+        text: `⚠️ CAÑÓN DAÑADO (+85% RECARGA) · ${hud.modules.gunTimer.toFixed(1)}s`,
         urgent: false,
       });
     }
     if (hud.modules.turret === 'broken') {
       brokenAlerts.push({
-        text: `⚙️ TORRETA ATASCADA (-68% GIRO) · ${hud.modules.turretTimer.toFixed(1)}s [R]`,
+        text: `⚙️ TORRETA ATASCADA (-68% GIRO) · ${hud.modules.turretTimer.toFixed(1)}s`,
         urgent: false,
       });
     }
+
+    const mobileHud = isTouchDevice || isCompact;
+    const immobilized = hud.modules.tracks === 'broken' || hud.modules.engine === 'broken';
+    const toggleFullscreen = (): void => {
+      if (!document.fullscreenElement) {
+        void document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        void document.exitFullscreen?.().catch(() => {});
+      }
+    };
 
     return (
       <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', userSelect: 'none' }}>
@@ -749,19 +821,19 @@ export function App(): React.ReactElement {
               <div style={{ ...styles.crosshairDot, background: reticleColor }} />
             </div>
 
-            {reticle.gunVisible && (
-              <div
-                style={{
-                  position: 'absolute',
-                  left: `${reticle.gunScreenX}%`,
-                  top: `${reticle.gunScreenY}%`,
-                  transform: 'translate(-50%, -50%)',
-                  pointerEvents: 'none',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                }}
-              >
+            <div
+              ref={gunReticleRef}
+              style={{
+                position: 'fixed',
+                left: 0,
+                top: 0,
+                willChange: 'transform',
+                pointerEvents: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+              }}
+            >
                 <svg width="52" height="52" viewBox="0 0 52 52">
                   <circle
                     cx="26"
@@ -810,11 +882,10 @@ export function App(): React.ReactElement {
                   </div>
                 )}
               </div>
-            )}
           </>
         )}
 
-        {isPlaying && hud.alive && !reticle.pointerLocked && !matchSummary && (
+        {isPlaying && hud.alive && !reticle.pointerLocked && !matchSummary && !mobileHud && (
           <div style={styles.lockHint}>
             🖱️ Hacé <strong>click en el campo</strong> para apuntar ·{' '}
             <strong>Shift / Rueda</strong>: Óptica Sniper · <strong>R</strong>: Reparar ·{' '}
@@ -822,31 +893,55 @@ export function App(): React.ReactElement {
           </div>
         )}
 
-        {/* Top WoTB Scoreboard Bar */}
-        <div style={styles.hudTop}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={styles.modeTag}>
-              {activeRoom.gameType === 'capture' ? '🚩 BANDERAS' : '💥 ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()}
+        {/* Reconnecting Banner (never silently freeze if connection hiccups!) */}
+        {!wsConnected && (
+          <div style={{ ...styles.lockHint, top: mobileHud ? 46 : 64, borderColor: '#ef4444', color: '#fecaca', zIndex: 60 }}>
+            🔄 <strong>Reconectando al servidor...</strong>
+          </div>
+        )}
+
+        {/* 2-Second Spawn Protection Shield Indicator */}
+        {isPlaying && hud.alive && hud.spawnProtection > 0 && (
+          <div style={{ ...styles.lockHint, top: mobileHud ? 46 : 64, borderColor: '#38bdf8', color: '#bae6fd' }}>
+            🛡️ <strong>PROTECCIÓN DE SPAWN</strong> · Invulnerable ({hud.spawnProtection.toFixed(1)}s)
+          </div>
+        )}
+
+        {/* Top WoTB Scoreboard Bar (compact on mobile!) */}
+        <div
+          style={{
+            ...styles.hudTop,
+            top: mobileHud ? 6 : 10,
+            left: mobileHud ? 6 : 12,
+            right: mobileHud ? 6 : 12,
+            padding: mobileHud ? '5px 8px' : '8px 14px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: mobileHud ? 6 : 10 }}>
+            {!mobileHud && (
+              <span style={styles.modeTag}>
+                {activeRoom.gameType === 'capture' ? '🚩 BANDERAS' : '💥 ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()}
+              </span>
+            )}
+            <span style={{ color: '#a3e635', fontWeight: 900, fontSize: mobileHud ? 13 : 17 }}>
+              {mobileHud ? 'ALI' : 'ALIADOS'} {hud.alliesScore}
             </span>
-            <span style={{ color: '#a3e635', fontWeight: 900, fontSize: 17 }}>
-              ALIADOS {hud.alliesScore}
-            </span>
-            <span style={{ color: '#64748b', fontSize: 12 }}>/{hud.scoreToWin}</span>
-            <span style={{ color: '#94a3b8' }}>VS</span>
-            <span style={{ color: '#f87171', fontWeight: 900, fontSize: 17 }}>
+            <span style={{ color: '#64748b', fontSize: 11 }}>/{hud.scoreToWin}</span>
+            <span style={{ color: '#94a3b8', fontSize: 11 }}>VS</span>
+            <span style={{ color: '#f87171', fontWeight: 900, fontSize: mobileHud ? 13 : 17 }}>
               EJE {hud.axisScore}
             </span>
-            <span style={styles.badge}>
+            <span style={{ ...styles.badge, fontSize: mobileHud ? 11 : 13, padding: mobileHud ? '2px 6px' : '3px 8px' }}>
               {hud.status === 'waiting'
                 ? 'PAUSADO'
                 : hud.status === 'countdown'
-                  ? `INICIA EN ${hud.countdownRemaining}s`
+                  ? `${hud.countdownRemaining}s`
                   : `${Math.floor(hud.timeRemaining / 60)}:${String(hud.timeRemaining % 60).padStart(2, '0')}`}
             </span>
           </div>
 
           {hud.flags.length > 0 && (
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 4 }}>
               {hud.flags.map((f) => {
                 const bg = f.contested
                   ? '#ca8a04'
@@ -856,28 +951,43 @@ export function App(): React.ReactElement {
                       ? '#b91c1c'
                       : '#334155';
                 return (
-                  <div key={f.id} style={{ ...styles.flagPill, background: bg }}>
+                  <div
+                    key={f.id}
+                    style={{
+                      ...styles.flagPill,
+                      background: bg,
+                      padding: mobileHud ? '2px 6px' : '3px 9px',
+                      fontSize: mobileHud ? 10 : 12,
+                    }}
+                  >
                     <span>{f.label}</span>
-                    <span style={{ fontSize: 10, opacity: 0.92 }}>
-                      {f.contested ? '⚡' : `${Math.round(Math.abs(f.captureProgress) * 100)}%`}
-                    </span>
+                    {!mobileHud && (
+                      <span style={{ fontSize: 10, opacity: 0.92 }}>
+                        {f.contested ? '⚡' : `${Math.round(Math.abs(f.captureProgress) * 100)}%`}
+                      </span>
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
-            <span style={{ color: '#fb923c', fontWeight: 700 }}>DMG {hud.damageDealt}</span>
-            <span style={{ color: '#7dd3fc', fontWeight: 700 }}>BLQ {hud.damageBlocked}</span>
-            <span style={{ color: '#94a3b8' }}>{pingMs} ms</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: mobileHud ? 5 : 10, fontSize: 12 }}>
+            {!mobileHud && <span style={{ color: '#fb923c', fontWeight: 700 }}>DMG {hud.damageDealt}</span>}
+            {!mobileHud && <span style={{ color: '#7dd3fc', fontWeight: 700 }}>BLQ {hud.damageBlocked}</span>}
+            <span style={{ color: '#94a3b8', fontSize: mobileHud ? 10 : 12 }}>{pingMs}ms</span>
+            {mobileHud && (
+              <button type="button" onClick={toggleFullscreen} style={styles.smallBtn} title="Pantalla completa">
+                ⛶
+              </button>
+            )}
             {isAdmin && (
               <button
                 type="button"
                 onClick={() => setAdminOpen(true)}
                 style={{ ...styles.smallBtn, borderColor: '#facc15', color: '#fef08a' }}
               >
-                ⚙️ Admin
+                ⚙️{!mobileHud && ' Admin'}
               </button>
             )}
             <button
@@ -932,7 +1042,65 @@ export function App(): React.ReactElement {
           </div>
         )}
 
-        {/* Bottom-Left: WoTB Tank Blueprint + Speedometer + HP/Reload/Modules */}
+        {/* Tank Status Panel: Full Bottom-Left Blueprint on Desktop, Compact Top-Left Strip on Mobile! */}
+        {mobileHud ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: 44,
+              left: 6,
+              width: 195,
+              background: 'rgba(9, 14, 24, 0.82)',
+              border: '1px solid #334155',
+              borderRadius: 8,
+              padding: '6px 8px',
+              color: '#f8fafc',
+              fontFamily: 'system-ui, sans-serif',
+              pointerEvents: 'none',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 3 }}>
+              <strong style={{ color: teamColor(activeRoom.team) }}>{unitName}</strong>
+              <span style={{ color: immobilized ? '#ef4444' : '#cbd5e1', fontWeight: 800 }}>
+                {immobilized ? '0 km/h ⛔' : `${reticle.speedKmh} km/h`}
+              </span>
+            </div>
+            <div style={{ ...styles.barTrack, height: 8 }}>
+              <div
+                style={{
+                  width: `${Math.max(0, (hud.hp / Math.max(1, hud.maxHp)) * 100)}%`,
+                  height: '100%',
+                  background: hud.hp / hud.maxHp > 0.55 ? '#22c55e' : hud.hp / hud.maxHp > 0.28 ? '#f59e0b' : '#ef4444',
+                }}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#cbd5e1', marginTop: 2 }}>
+              <span>HP {hud.hp}/{hud.maxHp}</span>
+              <span>DMG {hud.damageDealt}</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 3, marginTop: 4 }}>
+              {(['tracks', 'engine', 'gun', 'turret'] as const).map((mod) => {
+                const status = hud.modules[mod];
+                return (
+                  <div
+                    key={mod}
+                    className={status === 'broken' ? 'irongrid-pulse' : undefined}
+                    style={{
+                      ...styles.modulePill,
+                      padding: '1px 1px',
+                      borderColor: moduleColor(status),
+                      color: moduleColor(status),
+                      fontSize: 8,
+                      fontWeight: 800,
+                    }}
+                  >
+                    {MODULE_LABELS[mod].slice(0, 3).toUpperCase()}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
         <div style={styles.hudBottomLeft}>
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
             <TankDamageDiagram modules={hud.modules} hasTurret={currentSpec.hasTurret} />
@@ -946,14 +1114,14 @@ export function App(): React.ReactElement {
                   style={{
                     fontSize: 13,
                     fontWeight: 900,
-                    color: hud.modules.tracks === 'broken' ? '#ef4444' : '#e2e8f0',
+                    color: immobilized ? '#ef4444' : '#e2e8f0',
                     background: '#0f172a',
                     padding: '2px 7px',
                     borderRadius: 5,
                     border: '1px solid #334155',
                   }}
                 >
-                  {hud.modules.tracks === 'broken' ? '0 km/h ⛔' : `${reticle.speedKmh} km/h`}
+                  {immobilized ? '0 km/h ⛔' : `${reticle.speedKmh} km/h`}
                 </span>
               </div>
 
@@ -1054,12 +1222,19 @@ export function App(): React.ReactElement {
             )}
           </div>
         </div>
+        )}
 
-        {/* Bottom-Right: Tactical Minimap */}
-        <div style={styles.minimapBox}>
+        {/* Tactical Minimap (Bottom-Right on Desktop, Compact Top-Right on Mobile!) */}
+        <div
+          style={
+            mobileHud
+              ? { ...styles.minimapBox, bottom: 'auto', top: 44, right: 6, pointerEvents: 'none' }
+              : styles.minimapBox
+          }
+        >
           <svg
-            width="164"
-            height="164"
+            width={mobileHud ? 96 : 164}
+            height={mobileHud ? 96 : 164}
             viewBox={`${-mapDef.arenaHalf} ${-mapDef.arenaHalf} ${mapDef.arenaSize} ${mapDef.arenaSize}`}
           >
             <rect
@@ -1136,6 +1311,23 @@ export function App(): React.ReactElement {
               })}
           </svg>
         </div>
+
+        {/* Multi-Touch WoTB Controls on Phones & Tablets */}
+        {isTouchDevice && isPlaying && hud.alive && !matchSummary && !adminOpen && (
+          <MobileControls
+            sniperMode={reticle.sniperMode}
+            hasRockets={currentSpec.hasRockets}
+            rocketCooldown={hud.rocketCooldown}
+            repairCooldown={hud.repairCooldown}
+            anyModuleDamaged={anyModuleDamaged}
+            reloadRemaining={hud.reload}
+            onDrive={(th, tu) => sceneRef.current?.setTouchDrive(th, tu)}
+            onFireChange={(f) => sceneRef.current?.setTouchFire(f)}
+            onToggleSniper={() => sceneRef.current?.toggleSniperMode()}
+            onRockets={() => sceneRef.current?.triggerTouchRockets()}
+            onRepair={() => sceneRef.current?.triggerTouchRepair()}
+          />
+        )}
 
         {/* Waiting / Countdown / Respawn Class Selector */}
         {hud.status === 'waiting' &&
@@ -1248,10 +1440,10 @@ export function App(): React.ReactElement {
   const previewUnitName = previewTeam === 'axis' ? previewSpec.axisName : previewSpec.alliesName;
 
   const statBars = [
-    { label: 'Potencia de Fuego (Daño)', val: previewSpec.shellDamage, max: 90, unit: 'HP', color: '#fb923c' },
+    { label: 'Potencia de Fuego (Daño)', val: previewSpec.shellDamage, max: 120, unit: 'HP', color: '#fb923c' },
     { label: 'Penetración Blindaje', val: previewSpec.penetrationMm, max: 210, unit: 'mm', color: '#facc15' },
     { label: 'Blindaje Frontal', val: previewSpec.armorFrontMm, max: 180, unit: 'mm', color: '#38bdf8' },
-    { label: 'Movilidad', val: Math.round(previewSpec.forwardSpeed * 3.1), max: 60, unit: 'km/h', color: '#4ade80' },
+    { label: 'Movilidad', val: Math.round(previewSpec.forwardSpeed * 4.2), max: 55, unit: 'km/h', color: '#4ade80' },
   ];
 
   return (
@@ -1321,7 +1513,12 @@ export function App(): React.ReactElement {
 
         {/* TAB 1: GARAGE & BATTLE */}
         {lobbyTab === 'garage' && (
-          <div style={styles.garageLayout}>
+          <div
+            style={{
+              ...styles.garageLayout,
+              gridTemplateColumns: isCompact ? '1fr' : 'minmax(0, 1.45fr) minmax(300px, 1fr)',
+            }}
+          >
             {/* Left: Interactive 3D Hangar Showcase + Tank Carousel */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={styles.section}>
@@ -2045,7 +2242,9 @@ const styles: Record<string, React.CSSProperties> = {
     textAlign: 'center',
     color: '#f8fafc',
     fontFamily: 'system-ui, sans-serif',
-    width: 'min(92vw, 860px)',
+    width: 'min(94vw, 860px)',
+    maxHeight: '90vh',
+    overflowY: 'auto',
     boxShadow: '0 25px 70px rgba(0,0,0,0.75)',
   },
   classGrid: {

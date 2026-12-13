@@ -74,52 +74,52 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   light: {
     id: 'light',
     label: 'Ligero',
-    role: 'Exploración y flanqueo veloz · Alto DPS · Penetra laterales y retaguardia',
+    role: 'Exploración y flanqueo · Cañón automático (mantener clic) · Mismo DPM que Cazatanques',
     axisName: 'Kugelblitz',
     alliesName: 'Gyro-Strike',
-    maxHp: 110,
-    forwardSpeed: 17.5,
-    reverseSpeed: 10.5,
-    turnSpeed: 2.65,
+    maxHp: 260,
+    forwardSpeed: 11.4,
+    reverseSpeed: 6.4,
+    turnSpeed: 1.55,
     hasTurret: true,
-    turretTurnSpeed: 4.3,
+    turretTurnSpeed: 2.25,
     gunTraverseHalfArc: Math.PI,
-    reloadSeconds: 0.85,
-    shellSpeed: 64,
-    shellGravity: 12.5,
-    shellDamage: 20,
+    reloadSeconds: 0.75,
+    shellSpeed: 88,
+    shellGravity: 2.6,
+    shellDamage: 16,
     penetrationMm: 68, // Pens Light everywhere, Med/TD sides & rear, Heavy REAR only!
     armorFrontMm: 42,
     armorSideMm: 30,
     armorRearMm: 20,
     ricochetAngleDeg: 66,
     hasRockets: false,
-    radius: 1.5, // Smaller, compact scout!
+    radius: 1.5,
     muzzleHeight: 1.55,
     muzzleOffset: 2.45,
   },
   medium: {
     id: 'medium',
     label: 'Mediano',
-    role: 'Blindaje inclinado equilibrado · Salva de 5 cohetes imprecisos [F]',
+    role: 'Blindaje inclinado táctico · Salva de 5 cohetes [F / Click Der.]',
     axisName: 'Panzer-Wurf',
     alliesName: 'T64-Calliope',
-    maxHp: 165,
-    forwardSpeed: 13.2,
-    reverseSpeed: 7.5,
-    turnSpeed: 2.0,
+    maxHp: 420,
+    forwardSpeed: 8.5,
+    reverseSpeed: 4.8,
+    turnSpeed: 1.12,
     hasTurret: true,
-    turretTurnSpeed: 2.9,
+    turretTurnSpeed: 1.48,
     gunTraverseHalfArc: Math.PI,
-    reloadSeconds: 2.1,
-    shellSpeed: 64,
-    shellGravity: 12.0,
-    shellDamage: 42,
+    reloadSeconds: 3.6,
+    shellSpeed: 88,
+    shellGravity: 2.6,
+    shellDamage: 58,
     penetrationMm: 118, // Bounces off Heavy front (155mm), pens Heavy side/rear & Med/TD!
     armorFrontMm: 102,
     armorSideMm: 55,
     armorRearMm: 28,
-    ricochetAngleDeg: 61, // Sloped glacis!
+    ricochetAngleDeg: 61,
     hasRockets: true,
     radius: 1.9,
     muzzleHeight: 1.82,
@@ -128,52 +128,52 @@ export const TANK_CLASSES: Record<TankClass, TankClassSpec> = {
   heavy: {
     id: 'heavy',
     label: 'Pesado',
-    role: 'Asalto blindado recto · Aguanta Medianos de frente · Alto daño, lento',
+    role: 'Asalto blindado pesado · Aguanta Medianos de frente · Gran pegada, lento',
     axisName: 'Koloss',
     alliesName: 'Leviathan',
-    maxHp: 265,
-    forwardSpeed: 8.8,
-    reverseSpeed: 5.0,
-    turnSpeed: 1.25,
+    maxHp: 680,
+    forwardSpeed: 5.8,
+    reverseSpeed: 3.3,
+    turnSpeed: 0.72,
     hasTurret: true,
-    turretTurnSpeed: 1.75,
+    turretTurnSpeed: 0.92,
     gunTraverseHalfArc: Math.PI,
-    reloadSeconds: 3.5,
-    shellSpeed: 60,
-    shellGravity: 13.0,
-    shellDamage: 62,
-    penetrationMm: 142, // Stronger than Med, still struggles vs Heavy front (155mm) unless flanking!
+    reloadSeconds: 5.6,
+    shellSpeed: 84,
+    shellGravity: 2.8,
+    shellDamage: 96,
+    penetrationMm: 142, // Heavy punch, struggles vs angled Heavy front (155mm)!
     armorFrontMm: 155,
     armorSideMm: 90,
     armorRearMm: 55,
-    ricochetAngleDeg: 70, // Boxy flat armor — must angle hull!
+    ricochetAngleDeg: 70,
     hasRockets: false,
-    radius: 2.55, // Massive heavy juggernaut!
+    radius: 2.55,
     muzzleHeight: 2.38,
     muzzleOffset: 4.55,
   },
   td: {
     id: 'td',
     label: 'Cazatanques',
-    role: 'Sin torreta · Blindaje inclinado · Penetra Pesados de frente · Mínima caída',
+    role: 'Sin torreta · Blindaje inclinado · Perfora Pesados de frente · Tiro tenso',
     axisName: 'Viper',
     alliesName: 'Molot',
-    maxHp: 145,
-    forwardSpeed: 11.8,
-    reverseSpeed: 6.8,
-    turnSpeed: 1.75,
+    maxHp: 360,
+    forwardSpeed: 7.4,
+    reverseSpeed: 4.3,
+    turnSpeed: 0.98,
     hasTurret: false,
-    turretTurnSpeed: 2.4,
-    gunTraverseHalfArc: 0.25, // ~14.3 deg each side (turretless casemate!)
-    reloadSeconds: 3.1,
-    shellSpeed: 90, // High-velocity sniper shell!
-    shellGravity: 5.0, // Minimal ballistic drop!
-    shellDamage: 68,
+    turretTurnSpeed: 1.2,
+    gunTraverseHalfArc: 0.25,
+    reloadSeconds: 5.1,
+    shellSpeed: 115, // High-velocity flat sniper shell!
+    shellGravity: 1.2, // Minimal drop!
+    shellDamage: 108,
     penetrationMm: 188, // Punches straight through Heavy front (155mm)!
     armorFrontMm: 118,
     armorSideMm: 48,
     armorRearMm: 25,
-    ricochetAngleDeg: 57, // Steeply sloped casemate bounces easily!
+    ricochetAngleDeg: 57,
     hasRockets: false,
     radius: 1.95,
     muzzleHeight: 1.52,
@@ -219,13 +219,13 @@ export function getEffectiveTankSpec(
 }
 
 export const ROCKET_SALVO_COUNT = 5;
-export const ROCKET_SALVO_INTERVAL = 0.13;
-export const ROCKET_COOLDOWN_SECONDS = 14;
-export const ROCKET_SPEED = 46;
-export const ROCKET_GRAVITY = 7.5;
-export const ROCKET_DAMAGE = 18;
-export const ROCKET_PENETRATION_MM = 82;
-export const ROCKET_SPREAD_RAD = 0.095; // Deliberately imprecise barrage!
+export const ROCKET_SALVO_INTERVAL = 0.14;
+export const ROCKET_COOLDOWN_SECONDS = 16;
+export const ROCKET_SPEED = 56;
+export const ROCKET_GRAVITY = 2.6;
+export const ROCKET_DAMAGE = 28;
+export const ROCKET_PENETRATION_MM = 84;
+export const ROCKET_SPREAD_RAD = 0.075; // Imprecise area-suppression barrage!
 
 export const MAPS: Record<MapId, MapDefinition> = {
   fortress: {
@@ -312,7 +312,9 @@ export const SHELL_MAX_TTL = 4.8;
 
 export const MODULE_AUTO_REPAIR_SECONDS = 8.0;
 export const TRACKS_BROKEN_REPAIR_SECONDS = 5.5;
+export const ENGINE_BROKEN_REPAIR_SECONDS = 5.5;
 export const REPAIR_KIT_COOLDOWN_SECONDS = 18;
+export const SPAWN_PROTECTION_SECONDS = 2.0;
 
 export const COUNTDOWN_SECONDS = 8;
 export const RESPAWN_SECONDS = 5;
