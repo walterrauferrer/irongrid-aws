@@ -2,13 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   SUPER_ADMIN_EMAIL,
   TANK_CLASSES,
+  createDefaultMatchRules,
   createDefaultRocketBalance,
   type GameBalanceConfig,
+  type MatchRulesBalance,
   type RocketBalance,
   type TankClass,
   type TankClassBalance,
 } from '@irongrid/shared';
-import { IconRocket, IconSettings, IconShield } from './TacticalIcons';
+import { IconFlag, IconRocket, IconSettings, IconShield } from './TacticalIcons';
 
 interface AdminModalProps {
   config: GameBalanceConfig;
@@ -58,6 +60,21 @@ const ROCKET_FIELDS: ReadonlyArray<{
   { key: 'spreadRad', label: 'Dispersión (rad)', step: 0.005, min: 0.01, max: 0.25 },
 ];
 
+const MATCH_RULES_FIELDS: ReadonlyArray<{
+  key: keyof MatchRulesBalance;
+  label: string;
+  step: number;
+  min: number;
+  max: number;
+}> = [
+  { key: 'blitzDurationSec', label: 'Duración base Blitz (segundos)', step: 15, min: 60, max: 900 },
+  { key: 'capturePointsBase', label: 'Puntos base Captura Banderas (Blitz)', step: 50, min: 100, max: 5000 },
+  { key: 'kills1v1', label: 'Bajas base Eliminación 1v1 (Blitz)', step: 1, min: 1, max: 50 },
+  { key: 'kills2v2', label: 'Bajas base Eliminación 2v2 (Blitz)', step: 1, min: 2, max: 100 },
+  { key: 'kills5v5', label: 'Bajas base Eliminación 5v5 (Blitz)', step: 1, min: 5, max: 200 },
+  { key: 'kills7v7', label: 'Bajas base Eliminación 7v7 (Blitz)', step: 1, min: 5, max: 300 },
+];
+
 export function AdminModal({
   config,
   notice,
@@ -68,16 +85,28 @@ export function AdminModal({
   const [draft, setDraft] = useState<GameBalanceConfig>(() => {
     const cloned = JSON.parse(JSON.stringify(config)) as GameBalanceConfig;
     if (!cloned.rockets) cloned.rockets = createDefaultRocketBalance();
+    if (!cloned.matchRules) cloned.matchRules = createDefaultMatchRules();
     return cloned;
   });
-  const [tab, setTab] = useState<TankClass | 'rockets' | 'admins'>('light');
+  const [tab, setTab] = useState<TankClass | 'rockets' | 'rules' | 'admins'>('light');
   const [newAdminEmail, setNewAdminEmail] = useState('');
 
   useEffect(() => {
     const cloned = JSON.parse(JSON.stringify(config)) as GameBalanceConfig;
     if (!cloned.rockets) cloned.rockets = createDefaultRocketBalance();
+    if (!cloned.matchRules) cloned.matchRules = createDefaultMatchRules();
     setDraft(cloned);
   }, [config]);
+
+  const updateMatchRuleField = (field: keyof MatchRulesBalance, value: number): void => {
+    setDraft((prev) => ({
+      ...prev,
+      matchRules: {
+        ...(prev.matchRules ?? createDefaultMatchRules()),
+        [field]: value,
+      },
+    }));
+  };
 
   const updateRocketField = (field: keyof RocketBalance, value: number): void => {
     setDraft((prev) => ({
@@ -171,6 +200,18 @@ export function AdminModal({
           </button>
           <button
             type="button"
+            onClick={() => setTab('rules')}
+            style={{
+              ...(tab === 'rules' ? styles.tabActive : styles.tab),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <IconFlag size={13} color="#38bdf8" /> Puntos y Modos
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('admins')}
             style={{
               ...(tab === 'admins' ? styles.tabActive : styles.tab),
@@ -221,6 +262,72 @@ export function AdminModal({
                 </div>
               ))}
             </div>
+          </div>
+        ) : tab === 'rules' ? (
+          <div style={styles.body}>
+            <p style={{ marginTop: 0, marginBottom: 12, fontSize: 12, color: '#cbd5e1' }}>
+              Configurá los puntos y tiempos base del modo <strong>Blitz (1x)</strong>. El modo{' '}
+              <strong>Batalla</strong> multiplica automáticamente por <strong>2x</strong> y el modo{' '}
+              <strong>Guerra</strong> por <strong>4x</strong>. Aplica a las nuevas salas creadas.
+            </p>
+            <div style={styles.fieldsGrid}>
+              {MATCH_RULES_FIELDS.map((f) => {
+                const rules = draft.matchRules ?? createDefaultMatchRules();
+                return (
+                  <label key={f.key} style={styles.fieldBox}>
+                    <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>{f.label}</span>
+                    <input
+                      type="number"
+                      step={f.step}
+                      min={f.min}
+                      max={f.max}
+                      value={rules[f.key]}
+                      onChange={(e) => updateMatchRuleField(f.key, Number(e.target.value))}
+                      style={styles.input}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+            {(() => {
+              const r = draft.matchRules ?? createDefaultMatchRules();
+              const fmtTime = (sec: number): string =>
+                `${Math.floor(sec / 60)}m${sec % 60 ? ` ${sec % 60}s` : ''}`;
+              return (
+                <div
+                  style={{
+                    marginTop: 14,
+                    padding: 10,
+                    borderRadius: 8,
+                    background: '#020617',
+                    border: '1px solid #334155',
+                    fontSize: 11,
+                    color: '#cbd5e1',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(3, 1fr)',
+                    gap: 8,
+                  }}
+                >
+                  {[
+                    { name: 'BLITZ (Rápido · 1x)', mult: 1, color: '#38bdf8' },
+                    { name: 'BATALLA (Normal · 2x)', mult: 2, color: '#fbbf24' },
+                    { name: 'GUERRA (Largo · 4x)', mult: 4, color: '#f87171' },
+                  ].map((tier) => (
+                    <div key={tier.name} style={{ lineHeight: 1.55 }}>
+                      <div style={{ fontWeight: 800, color: tier.color }}>{tier.name}</div>
+                      <div>Tiempo: <strong>{fmtTime(r.blitzDurationSec * tier.mult)}</strong></div>
+                      <div>Banderas: <strong>{r.capturePointsBase * tier.mult} pts</strong></div>
+                      <div>
+                        Elim.: 1v1 <strong>{r.kills1v1 * tier.mult}</strong> · 2v2{' '}
+                        <strong>{r.kills2v2 * tier.mult}</strong> · 5v5{' '}
+                        <strong>{r.kills5v5 * tier.mult}</strong> · 7v7{' '}
+                        <strong>{r.kills7v7 * tier.mult}</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         ) : tab === 'rockets' ? (
           <div style={styles.body}>

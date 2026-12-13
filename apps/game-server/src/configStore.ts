@@ -6,7 +6,9 @@ import {
   SUPER_ADMIN_EMAIL,
   clamp,
   createDefaultBalanceConfig,
+  createDefaultMatchRules,
   type GameBalanceConfig,
+  type MatchRulesBalance,
   type RocketBalance,
   type TankClass,
   type TankClassBalance,
@@ -80,6 +82,24 @@ function sanitizeRocketBalance(
   };
 }
 
+function sanitizeMatchRules(
+  incoming: Partial<MatchRulesBalance> | undefined,
+  fallback: MatchRulesBalance
+): MatchRulesBalance {
+  const num = (v: unknown, def: number, min: number, max: number): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(n, min, max) : def;
+  };
+  return {
+    blitzDurationSec: Math.round(num(incoming?.blitzDurationSec, fallback.blitzDurationSec, 60, 900)),
+    capturePointsBase: Math.round(num(incoming?.capturePointsBase, fallback.capturePointsBase, 100, 5000)),
+    kills1v1: Math.round(num(incoming?.kills1v1, fallback.kills1v1, 1, 50)),
+    kills2v2: Math.round(num(incoming?.kills2v2, fallback.kills2v2, 2, 100)),
+    kills5v5: Math.round(num(incoming?.kills5v5, fallback.kills5v5, 5, 200)),
+    kills7v7: Math.round(num(incoming?.kills7v7, fallback.kills7v7, 5, 300)),
+  };
+}
+
 function sanitizeConfig(raw: Partial<GameBalanceConfig> | undefined): GameBalanceConfig {
   const defaults = createDefaultBalanceConfig();
   const classes = {} as Record<TankClass, TankClassBalance>;
@@ -87,6 +107,7 @@ function sanitizeConfig(raw: Partial<GameBalanceConfig> | undefined): GameBalanc
     classes[cid] = sanitizeClassBalance(raw?.classes?.[cid], defaults.classes[cid]);
   }
   const rockets = sanitizeRocketBalance(raw?.rockets, defaults.rockets);
+  const matchRules = sanitizeMatchRules(raw?.matchRules, defaults.matchRules ?? createDefaultMatchRules());
 
   const emailSet = new Set<string>(getEnvAdminEmails());
   if (Array.isArray(raw?.adminEmails)) {
@@ -101,6 +122,7 @@ function sanitizeConfig(raw: Partial<GameBalanceConfig> | undefined): GameBalanc
   return {
     classes,
     rockets,
+    matchRules,
     adminEmails: [...emailSet],
   };
 }

@@ -137,9 +137,11 @@ export function stepTankMotion(
   const turretMult =
     tank.modules.turret === 'broken' ? 0.32 : tank.modules.turret === 'damaged' ? 0.58 : 1;
 
-  // Authentic tracked hull traverse (high grip, slight speed bleed during sharp pivot — no ice sliding!)
+  // Intuitive WoT/car-style reverse steering: backing up + A curves LEFT, backing up + D curves RIGHT!
   const turnDrag = Math.abs(turn) > 0.15 ? 0.78 : 1.0;
-  tank.bodyYaw = normalizeAngle(tank.bodyYaw + turn * spec.turnSpeed * turnMult * dt);
+  const reverseSteer = throttle < -0.1 || (Math.abs(throttle) <= 0.1 && tank.speed < -0.5);
+  const effectiveTurn = reverseSteer ? -turn : turn;
+  tank.bodyYaw = normalizeAngle(tank.bodyYaw + effectiveTurn * spec.turnSpeed * turnMult * dt);
 
   // Authentic tactical tank mass, diesel torque & crisp tracked ground braking (zero skating!)
   const targetSpeed =

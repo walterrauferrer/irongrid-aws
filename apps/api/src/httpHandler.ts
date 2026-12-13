@@ -1,15 +1,22 @@
+import crypto from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 
 const REGION = process.env.AWS_REGION || 'us-east-2';
 const TABLE_NAME = process.env.TABLE_NAME || '';
+const ENV_ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter((e) => e.includes('@'));
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
 
 const VALID_MODES = new Set(['all', 'elimination', 'capture']);
 const VALID_CLASSES = new Set(['all', 'light', 'medium', 'heavy', 'td']);
 const VALID_SORTS = new Set(['damage', 'kills', 'winRate', 'flags', 'bounces', 'matches']);
+const VALID_FEEDBACK_KINDS = new Set(['bug', 'suggestion']);
+const VALID_FEEDBACK_CATEGORIES = new Set(['gameplay', 'ui', 'mobile', 'balance', 'other']);
 const VALID_CLIENT_ERROR_KINDS = new Set([
   'react_crash',
   'webgl_lost',
@@ -164,6 +171,140 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         })
       );
       return json(200, { allowed: true });
+    }
+
+    // Player Bug / Suggestion Reports (stored in DynamoDB + structured CloudWatch log)
+    if (method === 'POST' && path.endsWith('/feedback')) {
+      const rawBody = event.body || '';
+      if (rawBody.length > 2048) {
+        return json(413, { error: 'El reporte supera el tamaño máximo permitido.' });
+      }
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(rawBody || '{}') as Record<string, unknown>;
+      } catch {
+        return json(400, { error: 'JSON inválido' });
+      }
+
+      const kind = VALID_FEEDBACK_KINDS.has(String(parsed.kind || ''))
+        ? String(parsed.kind)
+        : 'bug';
+      const category = VALID_FEEDBACK_CATEGORIES.has(String(parsed.category || ''))
+        ? String(parsed.category)
+        : 'gameplay';
+      const title = String(parsed.title || '')
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .trim()
+        .slice(0, 80);
+      const message = String(parsed.message || '')
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+        .trim()
+        .slice(0, 600);
+      const callsign = String(parsed.callsign || 'Anónimo').trim().slice(0, 32) || 'Anónimo';
+      const email = String(parsed.email || '').trim().toLowerCase().slice(0, 120);
+      const viewport = String(parsed.viewport || '').trim().slice(0, 32);
+
+      if (title.length < 3 || message.length < 5) {
+        return json(400, {
+          error: 'Completá un título (mín. 3 caracteres) y una descripción (mín. 5 caracteres).',
+        });
+      }
+
+      const createdAt = new Date().toISOString();
+      const reportId = crypto.randomBytes(4).toString('hex');
+      const sk = `${createdAt}#${reportId}`;
+
+      await ddb.send(
+        new PutCommand({
+          TableName: TABLE_NAME,
+          Item: {
+            PK: 'FEEDBACK#ALL',
+            SK: sk,
+            entityType: 'FEEDBACK',
+            reportId,
+            kind,
+            category,
+            title,
+            message,
+            callsign,
+            email,
+            viewport,
+            userAgent: String(event.headers?.['user-agent'] || '').slice(0, 140),
+            createdAt,
+          },
+        })
+      );
+
+      console.log(
+        JSON.stringify({
+          ts: createdAt,
+          level: 'INFO',
+          event: 'player_feedback',
+          reportId,
+          kind,
+          category,
+          callsign,
+          title,
+        })
+      );
+
+      return json(201, { ok: true, reportId, createdAt });
+    }
+
+    if (method === 'GET' && path.endsWith('/feedback')) {
+      const claims = (
+        event.requestContext as unknown as {
+          authorizer?: { jwt?: { claims?: Record<string, string> } };
+        }
+      ).authorizer?.jwt?.claims;
+      const callerEmail = String(claims?.email || claims?.['cognito:username'] || '')
+        .trim()
+        .toLowerCase();
+
+      if (!callerEmail) {
+        return json(401, { error: 'Unauthorized' });
+      }
+
+      let isAdmin = ENV_ADMIN_EMAILS.includes(callerEmail);
+      if (!isAdmin) {
+        const cfgRes = await ddb.send(
+          new GetCommand({
+            TableName: TABLE_NAME,
+            Key: { PK: 'CONFIG#GAME', SK: 'BALANCE' },
+          })
+        );
+        const cfgAdmins = (cfgRes.Item?.config as { adminEmails?: unknown } | undefined)?.adminEmails;
+        if (Array.isArray(cfgAdmins)) {
+          isAdmin = cfgAdmins.some((e) => String(e || '').trim().toLowerCase() === callerEmail);
+        }
+      }
+      if (!isAdmin) {
+        return json(403, { error: 'Solo administradores pueden ver los reportes.' });
+      }
+
+      const res = await ddb.send(
+        new QueryCommand({
+          TableName: TABLE_NAME,
+          KeyConditionExpression: 'PK = :pk',
+          ExpressionAttributeValues: { ':pk': 'FEEDBACK#ALL' },
+          ScanIndexForward: false,
+          Limit: 40,
+        })
+      );
+
+      const items = (res.Items || []).map((item) => ({
+        reportId: String(item.reportId || ''),
+        kind: item.kind === 'suggestion' ? 'suggestion' : 'bug',
+        category: String(item.category || 'gameplay'),
+        title: String(item.title || ''),
+        message: String(item.message || ''),
+        callsign: String(item.callsign || 'Anónimo'),
+        email: String(item.email || ''),
+        viewport: String(item.viewport || ''),
+        createdAt: String(item.createdAt || ''),
+      }));
+
+      return json(200, { items });
     }
 
   if (method === 'GET' && path.endsWith('/leaderboard')) {

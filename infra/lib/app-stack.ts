@@ -167,6 +167,7 @@ export class IronGridAppStack extends cdk.Stack {
       logGroup: apiLogGroup,
       environment: {
         TABLE_NAME: table.tableName,
+        ADMIN_EMAILS: process.env.ADMIN_EMAILS || 'walterrauferrer@gmail.com',
       },
       bundling: {
         minify: true,
@@ -279,6 +280,17 @@ export class IronGridAppStack extends cdk.Stack {
       path: '/api/recovery-guard',
       methods: [apigwv2.HttpMethod.POST],
       integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/api/feedback',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: apiIntegration,
+    });
+    httpApi.addRoutes({
+      path: '/api/feedback',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: apiIntegration,
+      authorizer: jwtAuthorizer,
     });
     httpApi.addRoutes({
       path: '/api/profile',
@@ -707,7 +719,7 @@ export class IronGridAppStack extends cdk.Stack {
       },
       {
         id: 'AwsSolutions-APIG4',
-        reason: 'GET /api/health, /api/leaderboard, /api/analytics and rate-limited POST /api/client-error are intentionally public endpoints; /api/profile requires Cognito JWT.',
+        reason: 'GET /api/health, /api/leaderboard, /api/analytics and rate-limited POST /api/client-error, /api/recovery-guard, /api/feedback are intentionally public endpoints; /api/profile and GET /api/feedback require Cognito JWT.',
       },
       {
         id: 'AwsSolutions-ECS2',

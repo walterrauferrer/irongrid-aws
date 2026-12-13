@@ -2,15 +2,10 @@ import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
   CAPTURE_KILL_BONUS,
-  CAPTURE_POINTS_TO_WIN,
   COUNTDOWN_SECONDS,
   ENGINE_BROKEN_REPAIR_SECONDS,
   FLAG_CAPTURE_SPEED,
   FLAG_POINTS_PER_SECOND,
-  KILLS_TO_WIN_1V1,
-  KILLS_TO_WIN_2V2,
-  KILLS_TO_WIN_5V5,
-  KILLS_TO_WIN_7V7,
   MAPS,
   MATCH_DURATION_SECONDS,
   MODULE_AUTO_REPAIR_SECONDS,
@@ -23,9 +18,9 @@ import {
   TICK_DT,
   TICK_RATE,
   TRACKS_BROKEN_REPAIR_SECONDS,
-  WAR_MATCH_DURATION_SECONDS,
   clamp,
   createHealthyModules,
+  getEffectiveMatchRules,
   getEffectiveRocketSpec,
   getEffectiveTankSpec,
   getTerrainHeight,
@@ -135,17 +130,24 @@ export function maxPerTeamForMode(mode: RoomMode): number {
   return 1;
 }
 
+function lengthMultiplier(matchLength: MatchLength): number {
+  if (matchLength === 'war') return 4;
+  if (matchLength === 'battle') return 2;
+  return 1;
+}
+
 function scoreToWinForRoom(
   mode: RoomMode,
   gameType: GameType,
   matchLength: MatchLength
 ): number {
-  const mult = matchLength === 'war' ? 2 : 1;
-  if (gameType === 'capture') return CAPTURE_POINTS_TO_WIN * mult;
-  if (mode === '7v7') return KILLS_TO_WIN_7V7 * mult;
-  if (mode === '5v5') return KILLS_TO_WIN_5V5 * mult;
-  if (mode === '2v2') return KILLS_TO_WIN_2V2 * mult;
-  return KILLS_TO_WIN_1V1 * mult;
+  const rules = getEffectiveMatchRules(getBalanceConfig());
+  const mult = lengthMultiplier(matchLength);
+  if (gameType === 'capture') return rules.capturePointsBase * mult;
+  if (mode === '7v7') return rules.kills7v7 * mult;
+  if (mode === '5v5') return rules.kills5v5 * mult;
+  if (mode === '2v2') return rules.kills2v2 * mult;
+  return rules.kills1v1 * mult;
 }
 
 export class GameRoom {
@@ -210,7 +212,7 @@ export class GameRoom {
     this.maxPerTeam = maxPerTeamForMode(mode);
     this.scoreToWin = scoreToWinForRoom(mode, gameType, matchLength);
     this.timeRemaining =
-      matchLength === 'war' ? WAR_MATCH_DURATION_SECONDS : MATCH_DURATION_SECONDS;
+      getEffectiveMatchRules(getBalanceConfig()).blitzDurationSec * lengthMultiplier(matchLength);
     this.fillBots = fillBots;
     this.waitInLobby = waitInLobby;
     this.hostId = hostId;

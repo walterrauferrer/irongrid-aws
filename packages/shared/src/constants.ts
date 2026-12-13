@@ -99,9 +99,19 @@ export interface RocketBalance {
   spreadRad: number;
 }
 
+export interface MatchRulesBalance {
+  blitzDurationSec: number; // Base Blitz duration (Batalla = 2x, Guerra = 4x)
+  capturePointsBase: number; // Base Capture goal in Blitz (Batalla = 2x, Guerra = 4x)
+  kills1v1: number; // Base Elimination 1v1 kills in Blitz
+  kills2v2: number; // Base Elimination 2v2 kills in Blitz
+  kills5v5: number; // Base Elimination 5v5 kills in Blitz
+  kills7v7: number; // Base Elimination 7v7 kills in Blitz
+}
+
 export interface GameBalanceConfig {
   classes: Record<TankClass, TankClassBalance>;
   rockets: RocketBalance;
+  matchRules?: MatchRulesBalance;
   adminEmails: string[];
 }
 
@@ -246,6 +256,23 @@ export function getEffectiveRocketSpec(balance?: GameBalanceConfig): RocketBalan
   return { ...base, ...balance.rockets };
 }
 
+export function createDefaultMatchRules(): MatchRulesBalance {
+  return {
+    blitzDurationSec: MATCH_DURATION_SECONDS,
+    capturePointsBase: CAPTURE_POINTS_TO_WIN,
+    kills1v1: KILLS_TO_WIN_1V1,
+    kills2v2: KILLS_TO_WIN_2V2,
+    kills5v5: KILLS_TO_WIN_5V5,
+    kills7v7: KILLS_TO_WIN_7V7,
+  };
+}
+
+export function getEffectiveMatchRules(balance?: GameBalanceConfig): MatchRulesBalance {
+  const base = createDefaultMatchRules();
+  if (!balance?.matchRules) return base;
+  return { ...base, ...balance.matchRules };
+}
+
 export function createDefaultBalanceConfig(): GameBalanceConfig {
   const extract = (s: TankClassSpec): TankClassBalance => ({
     maxHp: s.maxHp,
@@ -271,6 +298,7 @@ export function createDefaultBalanceConfig(): GameBalanceConfig {
       td: extract(TANK_CLASSES.td),
     },
     rockets: createDefaultRocketBalance(),
+    matchRules: createDefaultMatchRules(),
     adminEmails: [SUPER_ADMIN_EMAIL],
   };
 }
@@ -441,7 +469,7 @@ export const MAPS: Record<MapId, MapDefinition> = {
   hill_73: {
     id: 'hill_73',
     name: 'Colina 73',
-    subtitle: 'Frente invernal nevado · Cima B (+3.4m)',
+    subtitle: 'Frente invernal nevado · Cima B',
     biome: 'winter',
     gameType: 'capture',
     arenaSize: 164,

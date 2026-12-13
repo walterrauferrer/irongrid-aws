@@ -100,7 +100,12 @@ export class RoomManager {
     this.leaveCurrentRoom(creator.id);
 
     const mode: RoomMode = options?.mode ?? '2v2';
-    const matchLength: MatchLength = options?.matchLength === 'war' ? 'war' : 'blitz';
+    const matchLength: MatchLength =
+      options?.matchLength === 'war'
+        ? 'war'
+        : options?.matchLength === 'battle'
+          ? 'battle'
+          : 'blitz';
     const gameType: GameType = options?.gameType ?? 'capture';
     const requestedMap = options?.mapId;
     const mapId: MapId =

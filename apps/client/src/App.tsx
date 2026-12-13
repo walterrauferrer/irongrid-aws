@@ -118,6 +118,24 @@ interface DamageIndicator {
   worldAngle: number; // atan2(attackerX - myX, attackerZ - myZ)
 }
 
+interface FeedbackItem {
+  reportId: string;
+  kind: 'bug' | 'suggestion';
+  category: string;
+  title: string;
+  message: string;
+  callsign: string;
+  email: string;
+  viewport: string;
+  createdAt: string;
+}
+
+function matchLengthLabel(length: MatchLength): string {
+  if (length === 'war') return 'GUERRA';
+  if (length === 'battle') return 'BATALLA';
+  return 'BLITZ';
+}
+
 const MODULE_LABELS: Record<ModuleName, string> = {
   tracks: 'Orugas',
   engine: 'Motor',
@@ -274,13 +292,24 @@ export function App(): React.ReactElement {
   const [combatFeed, setCombatFeed] = useState<CombatFeedItem[]>([]);
   const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
 
-  // Leaderboard & Analytics state
+  // Leaderboard, Personal Profile Stats, Feedback & Analytics state
   const [lbMode, setLbMode] = useState<LeaderboardModeFilter>('all');
   const [lbClass, setLbClass] = useState<LeaderboardClassFilter>('all');
   const [lbSort, setLbSort] = useState<LeaderboardSortBy>('damage');
   const [lbLoading, setLbLoading] = useState(false);
   const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
+  const [personalStats, setPersonalStats] = useState<LeaderboardRow | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [fbKind, setFbKind] = useState<'bug' | 'suggestion'>('bug');
+  const [fbCategory, setFbCategory] = useState<'gameplay' | 'ui' | 'mobile' | 'balance' | 'other'>('gameplay');
+  const [fbTitle, setFbTitle] = useState('');
+  const [fbMessage, setFbMessage] = useState('');
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbStatus, setFbStatus] = useState('');
+  const [fbError, setFbError] = useState('');
+  const [feedbackList, setFeedbackList] = useState<FeedbackItem[]>([]);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
   const [wsError, setWsError] = useState('');
   const detectTouch = (): boolean =>
     typeof window !== 'undefined'
@@ -423,10 +452,141 @@ export function App(): React.ReactElement {
     }
   }, []);
 
+  const fetchPersonalStats = useCallback(
+    async (activeSession = session, activePid = playerId): Promise<void> => {
+      if (!activeSession || activeSession.mode === 'guest') {
+        setPersonalStats(null);
+        return;
+      }
+      try {
+        if (activeSession.idToken) {
+          const res = await fetch('/api/profile', {
+            headers: { Authorization: `Bearer ${activeSession.idToken}` },
+          });
+          if (res.ok) {
+            const p = (await res.json()) as {
+              playerId?: string;
+              callsign?: string;
+              wins?: number;
+              matches?: number;
+              winRate?: number;
+              kills?: number;
+              deaths?: number;
+              damageDealt?: number;
+              damageBlocked?: number;
+              bounces?: number;
+              flagsCaptured?: number;
+            };
+            const matches = Math.max(0, Number(p.matches || 0));
+            const kills = Number(p.kills || 0);
+            const deaths = Number(p.deaths || 0);
+            const damageDealt = Number(p.damageDealt || 0);
+            setPersonalStats({
+              playerId: p.playerId || activePid,
+              callsign: p.callsign || activeSession.callsign,
+              wins: Number(p.wins || 0),
+              matches,
+              winRate: Number(p.winRate || 0),
+              kills,
+              deaths,
+              kdRatio: deaths > 0 ? Math.round((kills / deaths) * 100) / 100 : kills,
+              damageDealt,
+              avgDamage: matches > 0 ? Math.round(damageDealt / matches) : 0,
+              damageBlocked: Number(p.damageBlocked || 0),
+              bounces: Number(p.bounces || 0),
+              flagsCaptured: Number(p.flagsCaptured || 0),
+            });
+            return;
+          }
+        }
+        // Fallback (local dev or unauthenticated profile): ALWAYS fetch unfiltered overall stats (all/all)!
+        const res = await fetch('/api/leaderboard?mode=all&tankClass=all&sort=damage');
+        if (!res.ok) return;
+        const data = (await res.json()) as { items?: LeaderboardRow[] };
+        const rows = Array.isArray(data.items) ? data.items : [];
+        const match =
+          rows.find(
+            (r) =>
+              (r.playerId && activePid && r.playerId === activePid) ||
+              r.callsign.toLowerCase() === activeSession.callsign.toLowerCase()
+          ) ?? null;
+        setPersonalStats(match);
+      } catch {
+        // Non-blocking
+      }
+    },
+    [session, playerId]
+  );
+
+  const fetchFeedbackList = useCallback(async (): Promise<void> => {
+    if (!session?.idToken) return;
+    setFeedbackLoading(true);
+    try {
+      const res = await fetch('/api/feedback', {
+        headers: { Authorization: `Bearer ${session.idToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { items?: FeedbackItem[] };
+      if (Array.isArray(data.items)) {
+        setFeedbackList(data.items);
+      }
+    } catch {
+      // Non-blocking
+    } finally {
+      setFeedbackLoading(false);
+    }
+  }, [session?.idToken]);
+
+  const handleSubmitFeedback = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!session) return;
+    setFbError('');
+    setFbStatus('');
+    if (fbTitle.trim().length < 3 || fbMessage.trim().length < 5) {
+      setFbError('Completá un título (mín. 3 caracteres) y una descripción (mín. 5 caracteres).');
+      return;
+    }
+    setFbBusy(true);
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: fbKind,
+          category: fbCategory,
+          title: fbTitle.trim(),
+          message: fbMessage.trim(),
+          callsign: session.callsign,
+          email: session.email,
+          viewport: `${window.innerWidth}x${window.innerHeight}`,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean };
+      if (!res.ok) {
+        throw new Error(data.error || `Error HTTP ${res.status}`);
+      }
+      setFbStatus('¡Gracias! Tu reporte fue enviado correctamente.');
+      setFbTitle('');
+      setFbMessage('');
+    } catch (err) {
+      setFbError((err as Error).message || 'No se pudo enviar el reporte. Intentá de nuevo.');
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!session) return;
     void fetchLeaderboard(lbMode, lbClass, lbSort);
   }, [session, lbMode, lbClass, lbSort, fetchLeaderboard]);
+
+  useEffect(() => {
+    if (!session) {
+      setPersonalStats(null);
+      return;
+    }
+    void fetchPersonalStats(session, playerId);
+  }, [session, playerId, fetchPersonalStats]);
 
   const selectTankClass = (tankClass: TankClass): void => {
     wsRef.current?.send({ type: 'select_class', tankClass });
@@ -767,9 +927,9 @@ export function App(): React.ReactElement {
               const projLabel = ev.projectileKind === 'rocket' ? '🚀 Cohete: ' : '';
               if (ev.attackerId === myId) {
                 if (ev.outcome === 'ricochet') {
-                  pushCombatFeed('⚡ ¡REBOTADO! (Blindaje inclinado)', '#7dd3fc');
+                  pushCombatFeed('⚡ ¡REBOTADO!', '#7dd3fc');
                 } else if (ev.outcome === 'non_pen') {
-                  pushCombatFeed('🛡️ ¡SIN PENETRACIÓN! (Flanqueá o usá Cazatanques)', '#cbd5e1');
+                  pushCombatFeed('🛡️ ¡SIN PENETRACIÓN!', '#cbd5e1');
                 } else if (ev.outcome === 'absorbed') {
                   pushCombatFeed('⚙️ ¡ORUGA ENEMIGA DESTRUIDA! (Inmovilizado)', '#facc15');
                 } else if (ev.destroyed) {
@@ -808,6 +968,7 @@ export function App(): React.ReactElement {
               soundRef.current?.playMatchResult(out);
             }
             void fetchLeaderboard();
+            void fetchPersonalStats();
             void fetchAnalytics();
             break;
           case 'pong': {
@@ -1564,7 +1725,7 @@ export function App(): React.ReactElement {
                 ) : (
                   <IconCrosshair size={12} color="#f87171" />
                 )}
-                {activeRoom.gameType === 'capture' ? 'BANDERAS' : 'ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()} · {activeRoom.matchLength === 'war' ? 'GUERRA' : 'BLITZ'}
+                {activeRoom.gameType === 'capture' ? 'BANDERAS' : 'ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()} · {matchLengthLabel(activeRoom.matchLength)}
               </span>
             )}
             <span style={{ color: '#a3e635', fontWeight: 900, fontSize: mobileHud ? 13 : 17 }}>
@@ -2381,7 +2542,7 @@ export function App(): React.ReactElement {
               <div>
                 <span style={styles.brandBadge}>
                   SALA DE ESPERA · {mapDef.name.toUpperCase()} · {activeRoom.mode.toUpperCase()} ·{' '}
-                  {activeRoom.matchLength === 'war' ? 'GUERRA' : 'BLITZ'}
+                  {matchLengthLabel(activeRoom.matchLength)}
                 </span>
                 <h2 style={{ margin: '6px 0 2px', fontSize: 22 }}>{activeRoom.roomName}</h2>
                 <div style={{ fontSize: 12, color: '#94a3b8' }}>
@@ -2904,6 +3065,7 @@ export function App(): React.ReactElement {
                 onClick={() => {
                   setLobbyTab('analytics');
                   void fetchAnalytics();
+                  void fetchFeedbackList();
                 }}
                 style={{
                   ...(lobbyTab === 'analytics' ? styles.navActive : styles.navBtn),
@@ -2936,7 +3098,7 @@ export function App(): React.ReactElement {
                 type="button"
                 onClick={() => {
                   setLobbyTab('profile');
-                  void fetchLeaderboard();
+                  void fetchPersonalStats();
                 }}
                 style={{
                   ...(lobbyTab === 'profile' ? styles.navActive : styles.navBtn),
@@ -2959,6 +3121,24 @@ export function App(): React.ReactElement {
                 Crear cuenta (Demo)
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setFbError('');
+                setFbStatus('');
+                setFeedbackOpen(true);
+              }}
+              style={{
+                ...styles.navBtn,
+                borderColor: '#475569',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+              title="Reportar un error o enviar una sugerencia"
+            >
+              Sugerencias / Bugs
+            </button>
             <button
               type="button"
               onClick={toggleFullscreen}
@@ -3114,9 +3294,27 @@ export function App(): React.ReactElement {
               </div>
             </div>
 
-            {/* Right: Operations Center (Deploy Battle + Active Rooms) */}
+            {/* Right: Operations Center (Quick Match, Custom Room, Active Rooms) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={styles.section}>
+              {/* Separate Quick Match Card */}
+              <div
+                style={{
+                  ...styles.section,
+                  borderColor: 'rgba(56, 189, 248, 0.35)',
+                  background: 'linear-gradient(180deg, rgba(14, 30, 56, 0.92), rgba(15, 23, 42, 0.9))',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <h3 style={{ margin: 0, fontSize: 15, letterSpacing: 0.6, color: '#e0f2fe' }}>
+                    ⚡ BATALLA RÁPIDA
+                  </h3>
+                  <span style={{ fontSize: 10, color: '#7dd3fc', fontWeight: 700, letterSpacing: 0.7 }}>
+                    EMPAREJAMIENTO INSTANTÁNEO
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 10 }}>
+                  Te une al instante a una partida abierta o crea un mapa aleatorio con bots.
+                </div>
                 <button
                   type="button"
                   disabled={!wsConnected}
@@ -3129,15 +3327,17 @@ export function App(): React.ReactElement {
                   style={{
                     ...styles.battleBtn,
                     width: '100%',
-                    marginBottom: 12,
                     background: 'linear-gradient(135deg, #0284c7, #2563eb)',
                     borderColor: '#38bdf8',
                     boxShadow: '0 6px 20px rgba(37, 99, 235, 0.35)',
                   }}
                 >
-                  ⚡ PARTIDA RÁPIDA (AUTO-EMPAREJAR)
+                  ⚡ JUGAR BATALLA RÁPIDA
                 </button>
+              </div>
 
+              {/* Separate Create Custom Room Card */}
+              <div style={styles.section}>
                 <h3
                   style={{
                     margin: '0 0 10px',
@@ -3152,6 +3352,17 @@ export function App(): React.ReactElement {
                 </h3>
 
                 {/* Game Mode Selector */}
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    letterSpacing: 0.9,
+                    color: '#94a3b8',
+                    marginBottom: 5,
+                  }}
+                >
+                  MODO DE JUEGO
+                </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
                   <button
                     type="button"
@@ -3187,7 +3398,7 @@ export function App(): React.ReactElement {
                   </button>
                 </div>
 
-                {/* Map Selector (3 asymmetric 3D-terrain maps per mode!) */}
+                {/* Map Selector */}
                 <div style={{ marginBottom: 10 }}>
                   <div
                     style={{
@@ -3198,7 +3409,7 @@ export function App(): React.ReactElement {
                       marginBottom: 5,
                     }}
                   >
-                    CAMPO DE BATALLA (RELIEVE 3D)
+                    CAMPO DE BATALLA
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {MAPS_BY_GAME_TYPE[newGameType].map((mid) => {
@@ -3236,6 +3447,18 @@ export function App(): React.ReactElement {
                   </div>
                 </div>
 
+                {/* Team Size Selector */}
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    letterSpacing: 0.9,
+                    color: '#94a3b8',
+                    marginBottom: 5,
+                  }}
+                >
+                  CANTIDAD DE JUGADORES
+                </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 10 }}>
                   {(['1v1', '2v2', '5v5', '7v7'] as const).map((m) => (
                     <button
@@ -3255,34 +3478,54 @@ export function App(): React.ReactElement {
                   ))}
                 </div>
 
-                {/* Match Length Selector: Blitz (Normal 4m) vs Guerra (Long 8m) */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 10 }}>
-                  <button
-                    type="button"
-                    onClick={() => setNewMatchLength('blitz')}
-                    style={{
-                      ...(newMatchLength === 'blitz' ? styles.tabActive : styles.tab),
-                      textAlign: 'center',
-                      padding: '6px 8px',
-                    }}
-                  >
-                    <div style={{ fontSize: 12, fontWeight: 800 }}>BLITZ (Normal)</div>
-                    <div style={{ fontSize: 10, opacity: 0.8 }}>4 min · Partida rápida</div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewMatchLength('war')}
-                    style={{
-                      ...(newMatchLength === 'war' ? styles.tabActive : styles.tab),
-                      textAlign: 'center',
-                      padding: '6px 8px',
-                    }}
-                  >
-                    <div style={{ fontSize: 12, fontWeight: 800 }}>GUERRA (Largo)</div>
-                    <div style={{ fontSize: 10, opacity: 0.8 }}>8 min · Doble meta</div>
-                  </button>
+                {/* Match Duration Selector: Blitz (Rápido) · Batalla (Normal) · Guerra (Largo) */}
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    letterSpacing: 0.9,
+                    color: '#94a3b8',
+                    marginBottom: 5,
+                  }}
+                >
+                  DURACIÓN
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
+                  {(
+                    [
+                      { id: 'blitz', title: 'BLITZ', sub: 'Rápido' },
+                      { id: 'battle', title: 'BATALLA', sub: 'Normal' },
+                      { id: 'war', title: 'GUERRA', sub: 'Largo' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewMatchLength(opt.id)}
+                      style={{
+                        ...(newMatchLength === opt.id ? styles.tabActive : styles.tab),
+                        textAlign: 'center',
+                        padding: '6px 6px',
+                      }}
+                    >
+                      <div style={{ fontSize: 12, fontWeight: 800 }}>{opt.title}</div>
+                      <div style={{ fontSize: 10, opacity: 0.8 }}>{opt.sub}</div>
+                    </button>
+                  ))}
                 </div>
 
+                {/* Match Name */}
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    letterSpacing: 0.9,
+                    color: '#94a3b8',
+                    marginBottom: 5,
+                  }}
+                >
+                  NOMBRE DE LA PARTIDA
+                </div>
                 <input
                   type="text"
                   value={newRoomName}
@@ -3291,6 +3534,18 @@ export function App(): React.ReactElement {
                   style={{ ...styles.input, width: '100%', marginBottom: 10 }}
                 />
 
+                {/* Extra Options */}
+                <div
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    letterSpacing: 0.9,
+                    color: '#94a3b8',
+                    marginBottom: 5,
+                  }}
+                >
+                  OPCIONES EXTRAS
+                </div>
                 <label
                   style={{
                     display: 'flex',
@@ -3425,7 +3680,7 @@ export function App(): React.ReactElement {
                               ) : (
                                 <IconCrosshair size={11} color="#f87171" />
                               )}
-                              {r.mode.toUpperCase()} · {r.matchLength === 'war' ? 'GUERRA' : 'BLITZ'}
+                              {r.mode.toUpperCase()} · {matchLengthLabel(r.matchLength)}
                             </span>
                             <strong style={{ fontSize: 13 }}>{r.name}</strong>
                           </div>
@@ -3549,19 +3804,13 @@ export function App(): React.ReactElement {
           />
         )}
 
-        {/* TAB 3: EMBEDDED USER PROFILE (Stats, Security, Password+2FA, Admin Customization) */}
+        {/* TAB 3: EMBEDDED USER PROFILE (Stats decoupled from Leaderboard filters, Security, Admin Camo) */}
         {lobbyTab === 'profile' && config && (
           <ProfilePanel
             config={config}
             session={session}
             isAdmin={effectiveAdminLobby}
-            stats={
-              leaderboard.find(
-                (r) =>
-                  (r.playerId && r.playerId === playerId) ||
-                  r.callsign.toLowerCase() === session.callsign.toLowerCase()
-              ) ?? null
-            }
+            stats={personalStats}
             prefs={playerPrefs}
             onSessionUpdate={(updated) => {
               setSession(updated);
@@ -3571,46 +3820,123 @@ export function App(): React.ReactElement {
           />
         )}
 
-        {/* TAB 4: AWS TELEMETRY & FINOPS (Admin-only visibility!) */}
+        {/* TAB 4: AWS TELEMETRY, FINOPS & PLAYER FEEDBACK INBOX (Admin-only visibility!) */}
         {lobbyTab === 'analytics' && effectiveAdminLobby && (
-          <div style={styles.section}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <div>
-                <h2 style={{ margin: 0, fontSize: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <IconTelemetry size={20} color="#38bdf8" /> Telemetría en Vivo & FinOps AWS
-                </h2>
-                <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
-                  Pipeline desacoplado: ECS Fargate ARM64 → EventBridge → Lambda ARM64 → DynamoDB + S3
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={styles.section}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <IconTelemetry size={20} color="#38bdf8" /> Telemetría en Vivo & FinOps AWS
+                  </h2>
+                  <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                    Pipeline desacoplado: ECS Fargate ARM64 → EventBridge → Lambda ARM64 → DynamoDB + S3
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchAnalytics();
+                    void fetchFeedbackList();
+                  }}
+                  style={styles.smallBtn}
+                >
+                  ↻ Actualizar
+                </button>
               </div>
-              <button type="button" onClick={() => void fetchAnalytics()} style={styles.smallBtn}>
-                ↻ Actualizar
-              </button>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
+                {[
+                  { label: 'Región AWS', value: analytics?.region || 'us-east-2', color: '#38bdf8' },
+                  { label: 'Partidas Totales', value: String(analytics?.totalMatches ?? 0), color: '#f8fafc' },
+                  { label: 'Daño Acumulado', value: (analytics?.totalDamage ?? 0).toLocaleString(), color: '#fb923c' },
+                  { label: 'Bajas Totales', value: String(analytics?.totalKills ?? 0), color: '#f87171' },
+                  { label: 'Banderas Capturadas', value: String(analytics?.totalFlagsCaptured ?? 0), color: '#a3e635' },
+                  { label: 'Disparos Rebotados', value: String(analytics?.totalBounces ?? 0), color: '#7dd3fc' },
+                  {
+                    label: 'Balance Aliados / Eje',
+                    value: `${analytics?.alliesWins ?? 0}V / ${analytics?.axisWins ?? 0}V`,
+                    color: '#facc15',
+                  },
+                  {
+                    label: 'Costo Estimado Infra',
+                    value: `USD ${analytics?.estimatedCostPerHourUsd ?? 0.0325}/h`,
+                    color: '#4ade80',
+                  },
+                ].map((card) => (
+                  <div key={card.label} style={styles.metricCard}>
+                    <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 700 }}>{card.label}</div>
+                    <div style={{ fontSize: 22, fontWeight: 900, color: card.color, marginTop: 4 }}>{card.value}</div>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
-              {[
-                { label: 'Región AWS', value: analytics?.region || 'us-east-2', color: '#38bdf8' },
-                { label: 'Partidas Totales', value: String(analytics?.totalMatches ?? 0), color: '#f8fafc' },
-                { label: 'Daño Acumulado', value: (analytics?.totalDamage ?? 0).toLocaleString(), color: '#fb923c' },
-                { label: 'Bajas Totales', value: String(analytics?.totalKills ?? 0), color: '#f87171' },
-                { label: 'Banderas Capturadas', value: String(analytics?.totalFlagsCaptured ?? 0), color: '#a3e635' },
-                { label: 'Disparos Rebotados', value: String(analytics?.totalBounces ?? 0), color: '#7dd3fc' },
-                {
-                  label: 'Balance Aliados / Eje',
-                  value: `${analytics?.alliesWins ?? 0}V / ${analytics?.axisWins ?? 0}V`,
-                  color: '#facc15',
-                },
-                {
-                  label: 'Costo Estimado Infra',
-                  value: `USD ${analytics?.estimatedCostPerHourUsd ?? 0.0325}/h`,
-                  color: '#4ade80',
-                },
-              ].map((card) => (
-                <div key={card.label} style={styles.metricCard}>
-                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 700 }}>{card.label}</div>
-                  <div style={{ fontSize: 22, fontWeight: 900, color: card.color, marginTop: 4 }}>{card.value}</div>
+
+            {/* Admin Bug & Suggestion Inbox */}
+            <div style={styles.section}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 16 }}>
+                    Buzón de Bugs y Sugerencias ({feedbackList.length})
+                  </h3>
+                  <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+                    Reportes enviados por jugadores desde el menú (guardados en DynamoDB)
+                  </div>
                 </div>
-              ))}
+                <button type="button" onClick={() => void fetchFeedbackList()} style={styles.smallBtn}>
+                  {feedbackLoading ? 'Cargando...' : '↻ Recargar buzón'}
+                </button>
+              </div>
+              {feedbackList.length === 0 ? (
+                <div style={{ fontSize: 12, color: '#64748b' }}>
+                  No hay reportes ni sugerencias registradas todavía.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
+                  {feedbackList.map((item) => (
+                    <div
+                      key={item.reportId || item.createdAt}
+                      style={{
+                        background: '#090f1c',
+                        border: `1px solid ${item.kind === 'bug' ? 'rgba(248, 113, 113, 0.35)' : 'rgba(56, 189, 248, 0.35)'}`,
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 800,
+                              padding: '2px 7px',
+                              borderRadius: 4,
+                              background: item.kind === 'bug' ? 'rgba(239, 68, 68, 0.18)' : 'rgba(56, 189, 248, 0.18)',
+                              color: item.kind === 'bug' ? '#fca5a5' : '#7dd3fc',
+                            }}
+                          >
+                            {item.kind === 'bug' ? 'BUG' : 'SUGERENCIA'}
+                          </span>
+                          <span style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase' }}>
+                            {item.category}
+                          </span>
+                          <strong style={{ fontSize: 13, color: '#f8fafc' }}>{item.title}</strong>
+                        </div>
+                        <span style={{ fontSize: 10, color: '#64748b' }}>
+                          {item.createdAt ? new Date(item.createdAt).toLocaleString() : ''}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 6, whiteSpace: 'pre-wrap' }}>
+                        {item.message}
+                      </div>
+                      <div style={{ fontSize: 10, color: '#64748b', marginTop: 6 }}>
+                        Por <strong style={{ color: '#94a3b8' }}>{item.callsign}</strong>
+                        {item.email ? ` (${item.email})` : ''}
+                        {item.viewport ? ` · Pantalla ${item.viewport}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -3624,6 +3950,138 @@ export function App(): React.ReactElement {
           onReset={() => wsRef.current?.send({ type: 'admin_reset_config' })}
           onClose={() => setAdminOpen(false)}
         />
+      )}
+
+      {feedbackOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 100,
+            background: 'rgba(2, 6, 23, 0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => setFeedbackOpen(false)}
+        >
+          <div
+            style={{
+              width: 'min(94vw, 500px)',
+              background: '#0f172a',
+              border: '1px solid #475569',
+              borderRadius: 14,
+              padding: 20,
+              boxShadow: '0 25px 70px rgba(0,0,0,0.75)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 18 }}>Reportar Bug o Enviar Sugerencia</h2>
+                <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+                  Ayudanos a mejorar ProtoBlitz — tu mensaje llega directo al equipo.
+                </div>
+              </div>
+              <button type="button" onClick={() => setFeedbackOpen(false)} style={styles.smallBtn}>
+                Cerrar
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitFeedback} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setFbKind('bug')}
+                  style={{
+                    ...(fbKind === 'bug' ? styles.tabActive : styles.tab),
+                    textAlign: 'center',
+                    borderColor: fbKind === 'bug' ? '#f87171' : '#334155',
+                  }}
+                >
+                  <strong>Reportar Bug</strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFbKind('suggestion')}
+                  style={{
+                    ...(fbKind === 'suggestion' ? styles.tabActive : styles.tab),
+                    textAlign: 'center',
+                    borderColor: fbKind === 'suggestion' ? '#38bdf8' : '#334155',
+                  }}
+                >
+                  <strong>Sugerencia</strong>
+                </button>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.8, color: '#94a3b8', marginBottom: 4 }}>
+                  CATEGORÍA
+                </div>
+                <select
+                  value={fbCategory}
+                  onChange={(e) =>
+                    setFbCategory(e.target.value as 'gameplay' | 'ui' | 'mobile' | 'balance' | 'other')
+                  }
+                  style={{ ...styles.input, width: '100%' }}
+                >
+                  <option value="gameplay">Jugabilidad / Físicas / Mapas</option>
+                  <option value="ui">Interfaz / Menús</option>
+                  <option value="mobile">Versión Celular / Controles Táctiles</option>
+                  <option value="balance">Balance de Tanques y Puntos</option>
+                  <option value="other">Otro</option>
+                </select>
+              </div>
+
+              <div>
+                <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.8, color: '#94a3b8', marginBottom: 4 }}>
+                  TÍTULO BREVE
+                </div>
+                <input
+                  type="text"
+                  maxLength={80}
+                  required
+                  value={fbTitle}
+                  onChange={(e) => setFbTitle(e.target.value)}
+                  placeholder={fbKind === 'bug' ? 'Ej. Colisión rara en Paso del Río' : 'Ej. Nuevo mapa nocturno'}
+                  style={{ ...styles.input, width: '100%' }}
+                />
+              </div>
+
+              <div>
+                <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.8, color: '#94a3b8', marginBottom: 4 }}>
+                  DETALLE
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={600}
+                  required
+                  value={fbMessage}
+                  onChange={(e) => setFbMessage(e.target.value)}
+                  placeholder={
+                    fbKind === 'bug'
+                      ? 'Contanos qué pasó, en qué mapa/tanque estabas y si estabas en PC o celular...'
+                      : 'Describí tu idea o mejora propuesta...'
+                  }
+                  style={{ ...styles.input, width: '100%', resize: 'vertical', fontFamily: 'inherit' }}
+                />
+              </div>
+
+              {fbError && <div style={{ color: '#f87171', fontSize: 12 }}>{fbError}</div>}
+              {fbStatus && <div style={{ color: '#34d399', fontSize: 12, fontWeight: 700 }}>{fbStatus}</div>}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                <button type="button" onClick={() => setFeedbackOpen(false)} style={styles.smallBtn}>
+                  Cancelar
+                </button>
+                <button type="submit" disabled={fbBusy} style={{ ...styles.battleBtn, padding: '8px 18px', fontSize: 13 }}>
+                  {fbBusy ? 'Enviando...' : 'Enviar reporte'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       <ConnectionOverlay
