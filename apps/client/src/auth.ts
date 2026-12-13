@@ -30,6 +30,44 @@ let pendingTotpEmail = '';
 let pendingTotpCallsign = '';
 
 const DEV_MFA_KEY = 'protoblitz_dev_mfa_enabled';
+const REMEMBER_ME_KEY = 'protoblitz_remember_me';
+
+export function getRememberMePreference(): boolean {
+  try {
+    const val = localStorage.getItem(REMEMBER_ME_KEY);
+    return val === null ? true : val === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function setRememberMePreference(remember: boolean): void {
+  try {
+    localStorage.setItem(REMEMBER_ME_KEY, remember ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getActiveStorage(rememberOverride?: boolean): Storage {
+  const remember = rememberOverride ?? getRememberMePreference();
+  return remember ? window.localStorage : window.sessionStorage;
+}
+
+function clearCognitoStorage(storage: Storage): void {
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && k.startsWith('CognitoIdentityServiceProvider.')) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) storage.removeItem(k);
+  } catch {
+    // ignore
+  }
+}
 
 export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
   if (cachedConfig) return cachedConfig;
@@ -51,10 +89,11 @@ export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
   return cachedConfig;
 }
 
-function getPool(cfg: RuntimeConfig): CognitoUserPool {
+function getPool(cfg: RuntimeConfig, rememberOverride?: boolean): CognitoUserPool {
   return new CognitoUserPool({
     UserPoolId: cfg.userPoolId,
     ClientId: cfg.userPoolClientId,
+    Storage: getActiveStorage(rememberOverride),
   });
 }
 
@@ -96,23 +135,32 @@ function sessionFromCognito(
 
 export async function restoreSession(cfg: RuntimeConfig): Promise<AuthSession | null> {
   if (!cfg.userPoolId || !cfg.userPoolClientId) {
-    const saved = sessionStorage.getItem('irongrid_dev_session');
+    const saved =
+      localStorage.getItem('irongrid_dev_session') ||
+      sessionStorage.getItem('irongrid_dev_session');
     return saved ? (JSON.parse(saved) as AuthSession) : null;
   }
 
-  const pool = getPool(cfg);
-  const currentUser = pool.getCurrentUser();
-  if (!currentUser) return null;
-
-  return new Promise((resolve) => {
-    currentUser.getSession((err: Error | null, session: CognitoUserSession | null) => {
-      if (err || !session || !session.isValid()) {
-        resolve(null);
-        return;
-      }
-      resolve(sessionFromCognito(session, currentUser.getUsername()));
+  // Try preferred storage first, then fallback to the other storage
+  const tryRestore = (remember: boolean): Promise<AuthSession | null> => {
+    const pool = getPool(cfg, remember);
+    const currentUser = pool.getCurrentUser();
+    if (!currentUser) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      currentUser.getSession((err: Error | null, session: CognitoUserSession | null) => {
+        if (err || !session || !session.isValid()) {
+          resolve(null);
+          return;
+        }
+        resolve(sessionFromCognito(session, currentUser.getUsername()));
+      });
     });
-  });
+  };
+
+  const pref = getRememberMePreference();
+  const primary = await tryRestore(pref);
+  if (primary) return primary;
+  return tryRestore(!pref);
 }
 
 export async function signUpEmail(
@@ -170,9 +218,11 @@ export async function signInEmail(
   cfg: RuntimeConfig,
   email: string,
   password: string,
-  callsign?: string
+  callsign?: string,
+  rememberMe = true
 ): Promise<SignInResult> {
   const cleanEmail = email.trim().toLowerCase();
+  setRememberMePreference(rememberMe);
 
   if (!cfg.userPoolId || !cfg.userPoolClientId) {
     const session: AuthSession = {
@@ -181,11 +231,16 @@ export async function signInEmail(
       idToken: '',
       mode: 'dev',
     };
-    sessionStorage.setItem('irongrid_dev_session', JSON.stringify(session));
+    localStorage.removeItem('irongrid_dev_session');
+    sessionStorage.removeItem('irongrid_dev_session');
+    getActiveStorage(rememberMe).setItem('irongrid_dev_session', JSON.stringify(session));
     return { session };
   }
 
-  const pool = getPool(cfg);
+  // Clear opposite storage so session persistence strictly obeys "Mantener abierta la sesión"
+  clearCognitoStorage(rememberMe ? window.sessionStorage : window.localStorage);
+
+  const pool = getPool(cfg, rememberMe);
   const user = new CognitoUser({ Username: cleanEmail, Pool: pool });
   const authDetails = new AuthenticationDetails({ Username: cleanEmail, Password: password });
 
@@ -201,6 +256,51 @@ export async function signInEmail(
         pendingTotpCallsign = callsign || '';
         resolve({ needsTotp: true });
       },
+      onFailure: (err) => reject(err),
+    });
+  });
+}
+
+export async function startForgotPassword(cfg: RuntimeConfig, email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail.includes('@')) {
+    throw new Error('Ingresá tu correo electrónico registrado.');
+  }
+  if (!cfg.userPoolId || !cfg.userPoolClientId) {
+    return; // Dev mode preview
+  }
+  const pool = getPool(cfg);
+  const user = new CognitoUser({ Username: cleanEmail, Pool: pool });
+  await new Promise<void>((resolve, reject) => {
+    user.forgotPassword({
+      onSuccess: () => resolve(),
+      inputVerificationCode: () => resolve(),
+      onFailure: (err) => reject(err),
+    });
+  });
+}
+
+export async function confirmForgotPassword(
+  cfg: RuntimeConfig,
+  email: string,
+  code: string,
+  newPassword: string
+): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!code.trim()) {
+    throw new Error('Ingresá el código de 6 dígitos enviado a tu correo.');
+  }
+  if (newPassword.length < 8) {
+    throw new Error('La nueva contraseña debe tener al menos 8 caracteres.');
+  }
+  if (!cfg.userPoolId || !cfg.userPoolClientId) {
+    return; // Dev mode preview
+  }
+  const pool = getPool(cfg);
+  const user = new CognitoUser({ Username: cleanEmail, Pool: pool });
+  await new Promise<void>((resolve, reject) => {
+    user.confirmPassword(code.trim(), newPassword, {
+      onSuccess: () => resolve(),
       onFailure: (err) => reject(err),
     });
   });
@@ -476,9 +576,12 @@ export async function disableTotpMfa(
 
 export function signOut(cfg: RuntimeConfig): void {
   pendingTotpUser = null;
+  localStorage.removeItem('irongrid_dev_session');
   sessionStorage.removeItem('irongrid_dev_session');
   if (cfg.userPoolId && cfg.userPoolClientId) {
-    const current = getPool(cfg).getCurrentUser();
-    current?.signOut();
+    getPool(cfg, true).getCurrentUser()?.signOut();
+    getPool(cfg, false).getCurrentUser()?.signOut();
+    clearCognitoStorage(window.localStorage);
+    clearCognitoStorage(window.sessionStorage);
   }
 }

@@ -9,6 +9,7 @@ import {
   FLAG_POINTS_PER_SECOND,
   KILLS_TO_WIN_1V1,
   KILLS_TO_WIN_2V2,
+  KILLS_TO_WIN_5V5,
   KILLS_TO_WIN_7V7,
   MAPS,
   MATCH_DURATION_SECONDS,
@@ -127,6 +128,7 @@ function pickRandomTankClass(previous?: TankClass): TankClass {
 
 export function maxPerTeamForMode(mode: RoomMode): number {
   if (mode === '7v7') return 7;
+  if (mode === '5v5') return 5;
   if (mode === '2v2') return 2;
   return 1;
 }
@@ -134,6 +136,7 @@ export function maxPerTeamForMode(mode: RoomMode): number {
 function scoreToWinForRoom(mode: RoomMode, gameType: GameType): number {
   if (gameType === 'capture') return CAPTURE_POINTS_TO_WIN;
   if (mode === '7v7') return KILLS_TO_WIN_7V7;
+  if (mode === '5v5') return KILLS_TO_WIN_5V5;
   if (mode === '2v2') return KILLS_TO_WIN_2V2;
   return KILLS_TO_WIN_1V1;
 }

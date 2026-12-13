@@ -1,7 +1,7 @@
 import type { GameBalanceConfig, GameType, MapId, TankClass, Team } from './constants.js';
 
 export type { GameBalanceConfig, GameType, MapId, TankClass, Team };
-export type RoomMode = '1v1' | '2v2' | '7v7';
+export type RoomMode = '1v1' | '2v2' | '5v5' | '7v7';
 export type RoomStatus = 'waiting' | 'countdown' | 'playing' | 'finished';
 export type ModuleName = 'tracks' | 'engine' | 'gun' | 'turret';
 export type ModuleStatus = 'ok' | 'damaged' | 'broken';

@@ -34,12 +34,15 @@ import { AdminModal } from './AdminModal';
 import { ConnectionOverlay } from './ConnectionOverlay';
 import {
   completeTotpSignIn,
+  confirmForgotPassword,
   confirmSignUpCode,
+  getRememberMePreference,
   loadRuntimeConfig,
   restoreSession,
   signInEmail,
   signOut,
   signUpEmail,
+  startForgotPassword,
   type AuthSession,
   type RuntimeConfig,
 } from './auth';
@@ -133,11 +136,14 @@ function penColor(
 export function App(): React.ReactElement {
   const [config, setConfig] = useState<RuntimeConfig | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [authTab, setAuthTab] = useState<'login' | 'signup' | 'confirm' | 'totp'>('login');
+  const [authTab, setAuthTab] = useState<
+    'login' | 'signup' | 'confirm' | 'totp' | 'forgot' | 'forgot_confirm'
+  >('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [callsign, setCallsign] = useState('');
   const [confirmCode, setConfirmCode] = useState('');
+  const [rememberMe, setRememberMe] = useState<boolean>(() => getRememberMePreference());
   const [authMsg, setAuthMsg] = useState('');
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -727,7 +733,7 @@ export function App(): React.ReactElement {
         }
       } else if (authTab === 'confirm') {
         await confirmSignUpCode(config, email, confirmCode);
-        const res = await signInEmail(config, email, password, callsign);
+        const res = await signInEmail(config, email, password, callsign, rememberMe);
         if (res.needsTotp) {
           setAuthMsg('Ingresá el código de 6 dígitos de tu app 2FA.');
           setConfirmCode('');
@@ -739,8 +745,20 @@ export function App(): React.ReactElement {
         const logged = await completeTotpSignIn(confirmCode);
         setConfirmCode('');
         setSession(logged);
+      } else if (authTab === 'forgot') {
+        await startForgotPassword(config, email);
+        setAuthMsg('Te enviamos un código de recuperación a tu correo. Ingresalo junto a tu nueva contraseña.');
+        setConfirmCode('');
+        setPassword('');
+        setAuthTab('forgot_confirm');
+      } else if (authTab === 'forgot_confirm') {
+        await confirmForgotPassword(config, email, confirmCode, password);
+        setAuthMsg('Contraseña restablecida con éxito. Ya podés iniciar sesión.');
+        setConfirmCode('');
+        setPassword('');
+        setAuthTab('login');
       } else {
-        const res = await signInEmail(config, email, password, callsign);
+        const res = await signInEmail(config, email, password, callsign, rememberMe);
         if (res.needsTotp) {
           setAuthMsg('Tu cuenta tiene 2FA activo. Ingresá el código de 6 dígitos de tu Authenticator.');
           setConfirmCode('');
@@ -897,14 +915,16 @@ export function App(): React.ReactElement {
             </div>
 
             <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <input
-                type="email"
-                required
-                placeholder="tu@correo.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                style={styles.input}
-              />
+              {authTab !== 'totp' && (
+                <input
+                  type="email"
+                  required
+                  placeholder="tu@correo.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  style={styles.input}
+                />
+              )}
               {authTab === 'signup' && (
                 <input
                   type="text"
@@ -914,24 +934,11 @@ export function App(): React.ReactElement {
                   style={styles.input}
                 />
               )}
-              {authTab !== 'confirm' && authTab !== 'totp' && (
-                <input
-                  type="password"
-                  required={isCognito}
-                  placeholder={
-                    isCognito
-                      ? 'Contraseña (min 8, Mayús, mín, núm, símbolo)'
-                      : 'Contraseña (opcional en dev)'
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  style={styles.input}
-                />
-              )}
-              {(authTab === 'confirm' || authTab === 'totp') && (
+              {(authTab === 'confirm' || authTab === 'totp' || authTab === 'forgot_confirm') && (
                 <input
                   type="text"
                   required
+                  maxLength={6}
                   placeholder={
                     authTab === 'totp'
                       ? 'Código 2FA de 6 dígitos (Authenticator)'
@@ -942,6 +949,64 @@ export function App(): React.ReactElement {
                   style={styles.input}
                 />
               )}
+              {(authTab === 'login' || authTab === 'signup' || authTab === 'forgot_confirm') && (
+                <input
+                  type="password"
+                  required={isCognito || authTab === 'forgot_confirm'}
+                  placeholder={
+                    authTab === 'forgot_confirm'
+                      ? 'Nueva contraseña (min 8, Mayús, mín, núm, símbolo)'
+                      : isCognito
+                        ? 'Contraseña (min 8, Mayús, mín, núm, símbolo)'
+                        : 'Contraseña (opcional en dev)'
+                  }
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  style={styles.input}
+                />
+              )}
+
+              {authTab === 'login' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                    color: '#cbd5e1',
+                  }}
+                >
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={rememberMe}
+                      onChange={(e) => setRememberMe(e.target.checked)}
+                    />
+                    Mantener abierta la sesión
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError('');
+                      setAuthMsg('');
+                      setAuthTab('forgot');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#fbbf24',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    Olvidé mi contraseña
+                  </button>
+                </div>
+              )}
+
               {authMsg && <div style={{ color: '#34d399', fontSize: 13 }}>{authMsg}</div>}
               {authError && <div style={{ color: '#f87171', fontSize: 13 }}>{authError}</div>}
               <button type="submit" disabled={busy} style={{ ...styles.battleBtn, marginTop: 4 }}>
@@ -953,8 +1018,34 @@ export function App(): React.ReactElement {
                       ? 'CONFIRMAR Y ENTRAR'
                       : authTab === 'totp'
                         ? 'VERIFICAR 2FA Y ENTRAR'
-                        : 'ENTRAR AL GARAJE'}
+                        : authTab === 'forgot'
+                          ? 'ENVIAR CÓDIGO DE RECUPERACIÓN'
+                          : authTab === 'forgot_confirm'
+                            ? 'RESTABLECER CONTRASEÑA'
+                            : 'ENTRAR AL GARAJE'}
               </button>
+
+              {(authTab === 'totp' || authTab === 'confirm' || authTab === 'forgot' || authTab === 'forgot_confirm') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthError('');
+                    setAuthMsg('');
+                    setConfirmCode('');
+                    setAuthTab('login');
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#94a3b8',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    padding: '4px 0 0',
+                  }}
+                >
+                  ← Volver al inicio de sesión
+                </button>
+              )}
             </form>
 
             {!isCognito && (
@@ -2419,8 +2510,8 @@ export function App(): React.ReactElement {
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
-                  {(['1v1', '2v2', '7v7'] as const).map((m) => (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 10 }}>
+                  {(['1v1', '2v2', '5v5', '7v7'] as const).map((m) => (
                     <button
                       key={m}
                       type="button"

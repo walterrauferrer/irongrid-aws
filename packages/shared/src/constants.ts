@@ -561,6 +561,7 @@ export const RESPAWN_SECONDS = 5;
 
 export const KILLS_TO_WIN_1V1 = 5;
 export const KILLS_TO_WIN_2V2 = 10;
+export const KILLS_TO_WIN_5V5 = 18;
 export const KILLS_TO_WIN_7V7 = 25;
 export const CAPTURE_POINTS_TO_WIN = 500;
 export const FLAG_CAPTURE_SPEED = 0.18; // ~5.5s to capture from 0 to 1
