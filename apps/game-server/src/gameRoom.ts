@@ -23,6 +23,7 @@ import {
   TICK_DT,
   TICK_RATE,
   TRACKS_BROKEN_REPAIR_SECONDS,
+  WAR_MATCH_DURATION_SECONDS,
   clamp,
   createHealthyModules,
   getEffectiveRocketSpec,
@@ -41,6 +42,7 @@ import {
   type HitEvent,
   type MapDefinition,
   type MapId,
+  type MatchLength,
   type MatchSummary,
   type ModuleName,
   type PlayerClassContribution,
@@ -133,18 +135,24 @@ export function maxPerTeamForMode(mode: RoomMode): number {
   return 1;
 }
 
-function scoreToWinForRoom(mode: RoomMode, gameType: GameType): number {
-  if (gameType === 'capture') return CAPTURE_POINTS_TO_WIN;
-  if (mode === '7v7') return KILLS_TO_WIN_7V7;
-  if (mode === '5v5') return KILLS_TO_WIN_5V5;
-  if (mode === '2v2') return KILLS_TO_WIN_2V2;
-  return KILLS_TO_WIN_1V1;
+function scoreToWinForRoom(
+  mode: RoomMode,
+  gameType: GameType,
+  matchLength: MatchLength
+): number {
+  const mult = matchLength === 'war' ? 2 : 1;
+  if (gameType === 'capture') return CAPTURE_POINTS_TO_WIN * mult;
+  if (mode === '7v7') return KILLS_TO_WIN_7V7 * mult;
+  if (mode === '5v5') return KILLS_TO_WIN_5V5 * mult;
+  if (mode === '2v2') return KILLS_TO_WIN_2V2 * mult;
+  return KILLS_TO_WIN_1V1 * mult;
 }
 
 export class GameRoom {
   public readonly roomId: string;
   public readonly name: string;
   public readonly mode: RoomMode;
+  public readonly matchLength: MatchLength;
   public readonly gameType: GameType;
   public readonly mapId: MapId;
   public readonly map: MapDefinition;
@@ -182,6 +190,7 @@ export class GameRoom {
     roomId: string,
     name: string,
     mode: RoomMode,
+    matchLength: MatchLength,
     gameType: GameType,
     mapId: MapId,
     fillBots: boolean,
@@ -190,11 +199,14 @@ export class GameRoom {
     this.roomId = roomId;
     this.name = name;
     this.mode = mode;
+    this.matchLength = matchLength;
     this.gameType = gameType;
     this.mapId = mapId;
     this.map = MAPS[mapId];
     this.maxPerTeam = maxPerTeamForMode(mode);
-    this.scoreToWin = scoreToWinForRoom(mode, gameType);
+    this.scoreToWin = scoreToWinForRoom(mode, gameType, matchLength);
+    this.timeRemaining =
+      matchLength === 'war' ? WAR_MATCH_DURATION_SECONDS : MATCH_DURATION_SECONDS;
     this.fillBots = fillBots;
     this.onChange = onChange;
 
@@ -243,6 +255,7 @@ export class GameRoom {
       roomId: this.roomId,
       name: this.name,
       mode: this.mode,
+      matchLength: this.matchLength,
       gameType: this.gameType,
       mapId: this.mapId,
       maxPerTeam: this.maxPerTeam,

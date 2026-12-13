@@ -477,8 +477,10 @@ export class TankScene {
     this.tankCamo = prefs.tankCamo;
     const selfVis = this.tanks.get(this.playerId);
     if (selfVis) {
-      const tint = TANK_CAMOS[this.tankCamo].tintHex;
-      selfVis.primaryMaterial.color.setHex(tint ?? 0xffffff);
+      const camo = TANK_CAMOS[this.tankCamo] ?? TANK_CAMOS.standard;
+      selfVis.primaryMaterial.color.setHex(camo.tintHex ?? 0xffffff);
+      selfVis.primaryMaterial.emissive.setHex(camo.emissiveHex ?? 0x000000);
+      selfVis.primaryMaterial.emissiveIntensity = camo.emissiveHex ? 0.36 : 0;
     }
   }
 
@@ -1427,9 +1429,13 @@ export class TankScene {
   ): TankVisual {
     const rig = buildWunderwaffeTank(tankClass, team, isSelf);
     if (isSelf) {
-      const tint = TANK_CAMOS[this.tankCamo].tintHex;
-      if (tint !== null) {
-        rig.primaryMaterial.color.setHex(tint);
+      const camo = TANK_CAMOS[this.tankCamo] ?? TANK_CAMOS.standard;
+      if (camo.tintHex !== null) {
+        rig.primaryMaterial.color.setHex(camo.tintHex);
+      }
+      if (camo.emissiveHex) {
+        rig.primaryMaterial.emissive.setHex(camo.emissiveHex);
+        rig.primaryMaterial.emissiveIntensity = 0.36;
       }
     }
 

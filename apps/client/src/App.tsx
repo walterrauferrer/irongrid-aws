@@ -17,6 +17,7 @@ import {
   type LeaderboardRow,
   type LeaderboardSortBy,
   type MapId,
+  type MatchLength,
   type MatchSummary,
   type ModuleName,
   type ModuleStatus,
@@ -50,7 +51,6 @@ import { LeaderboardPanel } from './LeaderboardPanel';
 import { MobileControls } from './MobileControls';
 import { ProfilePanel } from './ProfilePanel';
 import {
-  DEFAULT_PLAYER_PREFS,
   RETICLE_THEMES,
   loadPlayerPreferences,
   savePlayerPreferences,
@@ -183,6 +183,7 @@ export function App(): React.ReactElement {
   const [scoreboardOpen, setScoreboardOpen] = useState(false);
   const [newRoomName, setNewRoomName] = useState('Valle de Banderas 2v2');
   const [newRoomMode, setNewRoomMode] = useState<RoomMode>('2v2');
+  const [newMatchLength, setNewMatchLength] = useState<MatchLength>('blitz');
   const [newGameType, setNewGameType] = useState<GameType>('capture');
   const [newMapId, setNewMapId] = useState<MapId>('flag_valley');
   const [fillBots, setFillBots] = useState(true);
@@ -190,6 +191,7 @@ export function App(): React.ReactElement {
     roomId: string;
     roomName: string;
     mode: RoomMode;
+    matchLength: MatchLength;
     gameType: GameType;
     mapId: MapId;
     team: Team;
@@ -305,9 +307,12 @@ export function App(): React.ReactElement {
     savePlayerPreferences(playerPrefs);
     const adminAllowed =
       isAdmin ||
-      (session?.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      session?.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
       Boolean(session && balanceConfig.adminEmails.includes(session.email.trim().toLowerCase()));
-    sceneRef.current?.setPreferences(adminAllowed ? playerPrefs : DEFAULT_PLAYER_PREFS);
+    sceneRef.current?.setPreferences({
+      ...playerPrefs,
+      tankCamo: adminAllowed ? playerPrefs.tankCamo : 'standard',
+    });
   }, [playerPrefs, isAdmin, session, balanceConfig.adminEmails]);
 
   const toggleFullscreen = useCallback((): void => {
@@ -553,6 +558,7 @@ export function App(): React.ReactElement {
               roomId: msg.roomId,
               roomName: msg.roomName,
               mode: msg.mode,
+              matchLength: msg.matchLength ?? 'blitz',
               gameType: msg.gameType,
               mapId: msg.mapId,
               team: msg.team,
@@ -707,7 +713,10 @@ export function App(): React.ReactElement {
       isAdmin ||
       session?.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
       Boolean(session && balanceConfig.adminEmails.includes(session.email.trim().toLowerCase()));
-    scene.setPreferences(adminScene ? playerPrefs : DEFAULT_PLAYER_PREFS);
+    scene.setPreferences({
+      ...playerPrefs,
+      tankCamo: adminScene ? playerPrefs.tankCamo : 'standard',
+    });
     sceneRef.current = scene;
     return () => {
       setWebglLost(false);
@@ -1094,7 +1103,7 @@ export function App(): React.ReactElement {
     const reticleColor = penColor(
       reticle.aimPenStatus,
       hud.reload <= 0,
-      effectiveAdmin ? RETICLE_THEMES[playerPrefs.reticleTheme].color : '#4ade80'
+      RETICLE_THEMES[playerPrefs.reticleTheme].color
     );
     const ringCircumference = 2 * Math.PI * 20;
 
@@ -1276,7 +1285,7 @@ export function App(): React.ReactElement {
                 ) : (
                   <IconCrosshair size={12} color="#f87171" />
                 )}
-                {activeRoom.gameType === 'capture' ? 'BANDERAS' : 'ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()}
+                {activeRoom.gameType === 'capture' ? 'BANDERAS' : 'ELIMINACIÓN'} · {activeRoom.mode.toUpperCase()} · {activeRoom.matchLength === 'war' ? 'GUERRA' : 'BLITZ'}
               </span>
             )}
             <span style={{ color: '#a3e635', fontWeight: 900, fontSize: mobileHud ? 13 : 17 }}>
@@ -2529,6 +2538,34 @@ export function App(): React.ReactElement {
                   ))}
                 </div>
 
+                {/* Match Length Selector: Blitz (Normal 4m) vs Guerra (Long 8m) */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => setNewMatchLength('blitz')}
+                    style={{
+                      ...(newMatchLength === 'blitz' ? styles.tabActive : styles.tab),
+                      textAlign: 'center',
+                      padding: '6px 8px',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 800 }}>BLITZ (Normal)</div>
+                    <div style={{ fontSize: 10, opacity: 0.8 }}>4 min · Partida rápida</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewMatchLength('war')}
+                    style={{
+                      ...(newMatchLength === 'war' ? styles.tabActive : styles.tab),
+                      textAlign: 'center',
+                      padding: '6px 8px',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 800 }}>GUERRA (Largo)</div>
+                    <div style={{ fontSize: 10, opacity: 0.8 }}>8 min · Doble meta</div>
+                  </button>
+                </div>
+
                 <input
                   type="text"
                   value={newRoomName}
@@ -2607,6 +2644,7 @@ export function App(): React.ReactElement {
                       type: 'create_room',
                       name: newRoomName,
                       mode: newRoomMode,
+                      matchLength: newMatchLength,
                       gameType: newGameType,
                       mapId: newMapId,
                       fillBots,
@@ -2651,7 +2689,7 @@ export function App(): React.ReactElement {
                               ) : (
                                 <IconCrosshair size={11} color="#f87171" />
                               )}
-                              {r.mode.toUpperCase()}
+                              {r.mode.toUpperCase()} · {r.matchLength === 'war' ? 'GUERRA' : 'BLITZ'}
                             </span>
                             <strong style={{ fontSize: 13 }}>{r.name}</strong>
                           </div>

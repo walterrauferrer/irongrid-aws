@@ -1,5 +1,13 @@
 export type ReticleThemeId = 'green' | 'cyan' | 'amber' | 'crimson' | 'white';
-export type TankCamoId = 'standard' | 'desert' | 'winter' | 'forest' | 'elite';
+export type TankCamoId =
+  | 'standard'
+  | 'desert'
+  | 'winter'
+  | 'forest'
+  | 'gold'
+  | 'crimson'
+  | 'pink'
+  | 'cyan';
 
 export interface PlayerPreferences {
   reticleTheme: ReticleThemeId;
@@ -18,7 +26,7 @@ export const RETICLE_THEMES: Record<ReticleThemeId, { label: string; color: stri
 
 export const TANK_CAMOS: Record<
   TankCamoId,
-  { label: string; desc: string; swatch: string; tintHex: number | null }
+  { label: string; desc: string; swatch: string; tintHex: number | null; emissiveHex?: number }
 > = {
   standard: {
     label: 'Estándar Histórico',
@@ -34,7 +42,7 @@ export const TANK_CAMOS: Record<
   },
   winter: {
     label: 'Frente Invernal',
-    desc: 'Blindaje blanco escarchado de nieve',
+    desc: 'Blindaje blanco escarchado',
     swatch: '#cbd8e4',
     tintHex: 0xdce6f0,
   },
@@ -44,11 +52,33 @@ export const TANK_CAMOS: Record<
     swatch: '#384c35',
     tintHex: 0x7c9874,
   },
-  elite: {
-    label: 'Acero Élite',
-    desc: 'Grafito metálico con destello cálido',
-    swatch: '#9a7b4f',
-    tintHex: 0xc2aa86,
+  gold: {
+    label: 'Dorado Imperial',
+    desc: 'Blindaje oro metálico brillante',
+    swatch: '#facc15',
+    tintHex: 0xffd23f,
+    emissiveHex: 0x6b4c00,
+  },
+  crimson: {
+    label: 'Rojo Carmesí',
+    desc: 'Rojo intenso de alto contraste',
+    swatch: '#ef4444',
+    tintHex: 0xff3b3b,
+    emissiveHex: 0x660b0b,
+  },
+  pink: {
+    label: 'Rosa Neón',
+    desc: 'Rosa vibrante imposible de ocultar',
+    swatch: '#f472b6',
+    tintHex: 0xff62c8,
+    emissiveHex: 0x6b1048,
+  },
+  cyan: {
+    label: 'Cian Eléctrico',
+    desc: 'Turquesa futurista llamativo',
+    swatch: '#22d3ee',
+    tintHex: 0x38e8ff,
+    emissiveHex: 0x0a5366,
   },
 };
 

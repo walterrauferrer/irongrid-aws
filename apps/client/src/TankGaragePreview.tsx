@@ -97,9 +97,13 @@ export function TankGaragePreview({
     scene.add(glowRing);
 
     const rig = buildWunderwaffeTank(tankClass, team, false);
-    const camoTint = TANK_CAMOS[camo]?.tintHex ?? null;
-    if (camoTint !== null) {
-      rig.primaryMaterial.color.setHex(camoTint);
+    const camoCfg = TANK_CAMOS[camo] ?? TANK_CAMOS.standard;
+    if (camoCfg.tintHex !== null) {
+      rig.primaryMaterial.color.setHex(camoCfg.tintHex);
+    }
+    if (camoCfg.emissiveHex) {
+      rig.primaryMaterial.emissive.setHex(camoCfg.emissiveHex);
+      rig.primaryMaterial.emissiveIntensity = 0.36;
     }
     rig.root.position.y = 0.22;
     scene.add(rig.root);

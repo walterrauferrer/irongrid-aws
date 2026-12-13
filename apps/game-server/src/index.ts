@@ -341,6 +341,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           { id: ctx.playerId, name: displayName, ws },
           {
             mode: msg.mode ?? '2v2',
+            matchLength: msg.matchLength ?? 'blitz',
             gameType: msg.gameType ?? 'capture',
             mapId: msg.mapId,
             fillBots: msg.fillBots ?? true,
@@ -358,6 +359,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           team: created.team,
           roomName: created.room.name,
           mode: created.room.mode,
+          matchLength: created.room.matchLength,
           gameType: created.room.gameType,
           mapId: created.room.mapId,
           maxPerTeam: created.room.maxPerTeam,
@@ -387,6 +389,7 @@ wss.on('connection', (ws: WebSocket, rawCtx: { playerId: string; email: string; 
           team: joined.team,
           roomName: joined.room.name,
           mode: joined.room.mode,
+          matchLength: joined.room.matchLength,
           gameType: joined.room.gameType,
           mapId: joined.room.mapId,
           maxPerTeam: joined.room.maxPerTeam,

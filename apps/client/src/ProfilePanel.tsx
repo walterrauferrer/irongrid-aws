@@ -67,12 +67,6 @@ export function ProfilePanel({
     void getTotpMfaStatus(config).then(setMfaEnabled);
   }, [config]);
 
-  useEffect(() => {
-    if (!isAdmin && subTab === 'custom') {
-      setSubTab('stats');
-    }
-  }, [isAdmin, subTab]);
-
   const openDialog = (dialog: SecurityDialog): void => {
     setDialogError('');
     setNotice('');
@@ -263,18 +257,16 @@ export function ProfilePanel({
           >
             <IconShield size={14} /> Cuenta y Seguridad
           </button>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => {
-                setNotice('');
-                setSubTab('custom');
-              }}
-              style={subTab === 'custom' ? st.tabActive : st.tab}
-            >
-              <IconTank size={14} /> Customización (Admin)
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setNotice('');
+              setSubTab('custom');
+            }}
+            style={subTab === 'custom' ? st.tabActive : st.tab}
+          >
+            <IconTank size={14} /> Customización
+          </button>
         </div>
       </div>
 
@@ -372,49 +364,9 @@ export function ProfilePanel({
         </div>
       )}
 
-      {/* TAB 3: EXPERIMENTAL CUSTOMIZATION (ADMIN ONLY) */}
-      {isAdmin && subTab === 'custom' && (
+      {/* TAB 3: CUSTOMIZATION (Reticle & Sensitivity for everyone; Tank Camos exclusive to Admin!) */}
+      {subTab === 'custom' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={st.card}>
-            <h3 style={st.cardTitle}>Camuflaje de Blindado (Admin)</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 8 }}>
-              {(Object.keys(TANK_CAMOS) as TankCamoId[]).map((cid) => {
-                const camo = TANK_CAMOS[cid];
-                const active = prefs.tankCamo === cid;
-                return (
-                  <button
-                    key={cid}
-                    type="button"
-                    onClick={() => onPrefsChange({ ...prefs, tankCamo: cid })}
-                    style={{
-                      padding: '9px 10px',
-                      borderRadius: 8,
-                      border: `2px solid ${active ? '#f59e0b' : '#334155'}`,
-                      background: active ? 'rgba(245, 158, 11, 0.16)' : '#0a101d',
-                      color: '#f8fafc',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 3 }}>
-                      <span
-                        style={{
-                          width: 14,
-                          height: 14,
-                          borderRadius: 4,
-                          background: camo.swatch,
-                          border: '1px solid rgba(255,255,255,0.4)',
-                        }}
-                      />
-                      <strong style={{ fontSize: 12 }}>{camo.label}</strong>
-                    </div>
-                    <div style={{ fontSize: 10, color: '#94a3b8' }}>{camo.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
           <div style={st.card}>
             <h3 style={st.cardTitle}>Color de Retícula / Mira</h3>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -467,6 +419,48 @@ export function ProfilePanel({
               <span>Rápida (2.0x)</span>
             </div>
           </div>
+
+          {isAdmin && (
+            <div style={st.card}>
+              <h3 style={st.cardTitle}>Camuflaje de Blindado (Exclusivo Admin)</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 8 }}>
+                {(Object.keys(TANK_CAMOS) as TankCamoId[]).map((cid) => {
+                  const camo = TANK_CAMOS[cid];
+                  const active = prefs.tankCamo === cid;
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      onClick={() => onPrefsChange({ ...prefs, tankCamo: cid })}
+                      style={{
+                        padding: '9px 10px',
+                        borderRadius: 8,
+                        border: `2px solid ${active ? '#f59e0b' : '#334155'}`,
+                        background: active ? 'rgba(245, 158, 11, 0.16)' : '#0a101d',
+                        color: '#f8fafc',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 3 }}>
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: 4,
+                            background: camo.swatch,
+                            border: '1px solid rgba(255,255,255,0.45)',
+                          }}
+                        />
+                        <strong style={{ fontSize: 12 }}>{camo.label}</strong>
+                      </div>
+                      <div style={{ fontSize: 10, color: '#94a3b8' }}>{camo.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

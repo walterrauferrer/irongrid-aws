@@ -2,6 +2,7 @@ import type { GameBalanceConfig, GameType, MapId, TankClass, Team } from './cons
 
 export type { GameBalanceConfig, GameType, MapId, TankClass, Team };
 export type RoomMode = '1v1' | '2v2' | '5v5' | '7v7';
+export type MatchLength = 'blitz' | 'war';
 export type RoomStatus = 'waiting' | 'countdown' | 'playing' | 'finished';
 export type ModuleName = 'tracks' | 'engine' | 'gun' | 'turret';
 export type ModuleStatus = 'ok' | 'damaged' | 'broken';
@@ -99,6 +100,7 @@ export interface RoomSummary {
   readonly roomId: string;
   readonly name: string;
   readonly mode: RoomMode;
+  readonly matchLength: MatchLength;
   readonly gameType: GameType;
   readonly mapId: MapId;
   readonly maxPerTeam: number;
@@ -207,6 +209,7 @@ export type ClientMessage =
       type: 'create_room';
       name: string;
       mode?: RoomMode;
+      matchLength?: MatchLength;
       gameType?: GameType;
       mapId?: MapId;
       fillBots?: boolean;
@@ -245,6 +248,7 @@ export type ServerMessage =
       team: Team;
       roomName: string;
       mode: RoomMode;
+      matchLength: MatchLength;
       gameType: GameType;
       mapId: MapId;
       maxPerTeam: number;

@@ -568,3 +568,4 @@ export const FLAG_CAPTURE_SPEED = 0.18; // ~5.5s to capture from 0 to 1
 export const FLAG_POINTS_PER_SECOND = 2.2;
 export const CAPTURE_KILL_BONUS = 15;
 export const MATCH_DURATION_SECONDS = 240;
+export const WAR_MATCH_DURATION_SECONDS = 480;

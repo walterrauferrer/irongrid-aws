@@ -4,6 +4,7 @@ import {
   MAPS,
   type GameType,
   type MapId,
+  type MatchLength,
   type PresenceStats,
   type RoomMode,
   type RoomSummary,
@@ -76,6 +77,7 @@ export class RoomManager {
     creator: ConnectedPlayer,
     options?: {
       mode?: RoomMode;
+      matchLength?: MatchLength;
       gameType?: GameType;
       mapId?: MapId;
       fillBots?: boolean;
@@ -96,6 +98,7 @@ export class RoomManager {
     this.leaveCurrentRoom(creator.id);
 
     const mode: RoomMode = options?.mode ?? '2v2';
+    const matchLength: MatchLength = options?.matchLength === 'war' ? 'war' : 'blitz';
     const gameType: GameType = options?.gameType ?? 'capture';
     const requestedMap = options?.mapId;
     const mapId: MapId =
@@ -112,7 +115,7 @@ export class RoomManager {
       .trim()
       .slice(0, 32);
 
-    const room = new GameRoom(roomId, cleanName, mode, gameType, mapId, fillBots, () => {
+    const room = new GameRoom(roomId, cleanName, mode, matchLength, gameType, mapId, fillBots, () => {
       this.broadcastRooms();
     });
     this.rooms.set(roomId, room);
