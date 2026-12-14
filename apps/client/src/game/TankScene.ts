@@ -1851,14 +1851,14 @@ export class TankScene {
       );
     } else {
       selfVis.root.visible = selfVis.alive || selfVis.wreckTimer > 0;
-      // Grounded WoTB-style 3rd-person camera right over the turret (lower, heavier feel!)
-      const desiredDist = selfVis.tankClass === 'heavy' ? this.cameraDistance + 2.0 : this.cameraDistance;
-      const pivotY = muzzleWorldY + 0.72;
+      // Elevated WoTB-style 3rd-person camera cleanly above the turret so the tank never blocks sight!
+      const desiredDist = selfVis.tankClass === 'heavy' ? this.cameraDistance + 2.4 : this.cameraDistance + 0.6;
+      const pivotY = muzzleWorldY + (selfVis.tankClass === 'heavy' ? 2.15 : 1.75);
       const horizFull = Math.cos(this.cameraPitch) * desiredDist;
       const fullX = tx - Math.sin(this.cameraYaw) * horizFull;
       const fullZ = tz - Math.cos(this.cameraYaw) * horizFull;
       const camGroundY = getTerrainHeight(this.map, fullX, fullZ);
-      const fullY = Math.max(camGroundY + 1.45, pivotY + Math.sin(this.cameraPitch) * desiredDist);
+      const fullY = Math.max(camGroundY + 2.4, pivotY + Math.sin(this.cameraPitch) * desiredDist);
 
       // Smooth camera pull-in ONLY against solid walls/bunkers (never the ground floor!)
       let targetDist = desiredDist;
@@ -1883,11 +1883,11 @@ export class TankScene {
       const camX = tx + camVec.x * scale + shakeX;
       const camZ = tz + camVec.z * scale;
       const finalGroundY = getTerrainHeight(this.map, camX, camZ);
-      const camY = Math.max(finalGroundY + 1.35, pivotY + camVec.y * scale + shakeY);
+      const camY = Math.max(finalGroundY + 2.2, pivotY + camVec.y * scale + shakeY);
 
       this.camera.position.set(camX, camY, camZ);
       const lookAheadDist = 42;
-      const lookY = clamp(muzzleWorldY + 0.55 - Math.sin(this.cameraPitch) * 30, ty - 5, ty + 16);
+      const lookY = clamp(muzzleWorldY + 0.95 - Math.sin(this.cameraPitch) * 30, ty - 5, ty + 18);
       this.camera.lookAt(
         tx + Math.sin(this.cameraYaw) * lookAheadDist,
         lookY,
