@@ -29,11 +29,13 @@ export class GameWsClient {
 
   private readonly onMessage: (msg: ServerMessage) => void;
   private readonly onStatus: (info: WsConnectionInfo) => void;
+  private readonly refreshSession?: () => Promise<AuthSession | null>;
+  private refreshingToken = false;
 
   private readonly handleOnline = (): void => {
     if (this.session && !this.intentionalClose && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
       this.reconnectAttempt = 0;
-      this.openSocket();
+      this.openSocketWithFreshToken(true);
     }
   };
 
@@ -41,15 +43,33 @@ export class GameWsClient {
     this.onStatus({ connected: false, phase: 'offline', attempt: this.reconnectAttempt });
   };
 
+  private readonly handleVisibility = (): void => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      this.session &&
+      !this.intentionalClose &&
+      (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING)
+    ) {
+      this.reconnectAttempt = 0;
+      this.openSocketWithFreshToken(true);
+    }
+  };
+
   constructor(
     onMessage: (msg: ServerMessage) => void,
-    onStatus: (info: WsConnectionInfo) => void
+    onStatus: (info: WsConnectionInfo) => void,
+    refreshSession?: () => Promise<AuthSession | null>
   ) {
     this.onMessage = onMessage;
     this.onStatus = onStatus;
+    this.refreshSession = refreshSession;
     if (typeof window !== 'undefined') {
       window.addEventListener('online', this.handleOnline);
       window.addEventListener('offline', this.handleOffline);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibility);
     }
   }
 
@@ -68,6 +88,30 @@ export class GameWsClient {
     if (!this.session) return;
     this.intentionalClose = false;
     this.reconnectAttempt = 0;
+    this.openSocketWithFreshToken(!updatedSession);
+  }
+
+  private openSocketWithFreshToken(tryRefresh: boolean): void {
+    if (!this.session || this.intentionalClose) return;
+    if (tryRefresh && this.session.mode === 'cognito' && this.refreshSession && !this.refreshingToken) {
+      this.refreshingToken = true;
+      void this.refreshSession()
+        .then((fresh) => {
+          if (fresh && fresh.idToken && this.session && !this.intentionalClose) {
+            this.session = fresh;
+          }
+        })
+        .catch(() => {
+          // Proceed with current session; if truly expired, reconnect loop will surface auth_failed
+        })
+        .finally(() => {
+          this.refreshingToken = false;
+          if (this.session && !this.intentionalClose) {
+            this.openSocket();
+          }
+        });
+      return;
+    }
     this.openSocket();
   }
 
@@ -190,7 +234,7 @@ export class GameWsClient {
       });
 
       const delayMs = Math.min(5000, 750 * Math.pow(1.6, this.reconnectAttempt - 1));
-      this.reconnectTimer = window.setTimeout(() => this.openSocket(), delayMs);
+      this.reconnectTimer = window.setTimeout(() => this.openSocketWithFreshToken(true), delayMs);
     };
   }
 
@@ -229,6 +273,9 @@ export class GameWsClient {
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.handleOnline);
       window.removeEventListener('offline', this.handleOffline);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibility);
     }
     this.cleanupSocketOnly();
   }

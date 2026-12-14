@@ -997,7 +997,8 @@ export function App(): React.ReactElement {
             }
           });
         }
-      }
+      },
+      () => (config?.userPoolId ? restoreSession(config) : Promise.resolve(null))
     );
 
     wsRef.current = client;
