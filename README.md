@@ -41,7 +41,7 @@ flowchart LR
 
     Player -->|SRP / JWT / 2FA TOTP| Cognito["Amazon Cognito User Pool (Email HTML + MFA)"]
 
-    APIGW --> ApiLambda["AWS Lambda ARM64 (Leaderboard, Analytics, Client Errors, Recovery Guard 24h)"]
+    APIGW --> ApiLambda["AWS Lambda ARM64 (Leaderboard, Profile, Analytics, Feedback, Client Errors, Recovery Guard)"]
     ApiLambda <--> DDB["Amazon DynamoDB (Single-Table On-Demand + GSI1)"]
 
     VpcOrigin -->|Managed Prefix List + X-Origin-Verify| ALB["Internal ALB (Sticky WS + /ws/health)"]
@@ -72,8 +72,8 @@ flowchart LR
 | **Entrada Privada WS** | **CloudFront VPC Origin + Internal ALB + Secrets Manager** | Conecta WebSockets al ALB interno sin exponer IP pública del backend. Security Group restringido al *Managed Prefix List* de CloudFront + verificación criptográfica de header `X-Origin-Verify`. |
 | **Identidad & 2FA** | **Amazon Cognito User Pool** | Registro con correo HTML personalizado, login SRP, *"Olvidé mi contraseña"*, re-autenticación en cambios sensibles y **2FA TOTP opcional** (sin SMS → costo **USD 0.00**). |
 | **Cómputo Tiempo Real** | **ECS Fargate ARM64 (Graviton)** | Loop autoritativo de física a 20 Hz (`0.25 vCPU / 0.5 GB`). Graviton reduce costo ~20% vs x86; Auto Scaling `1 → 4`, *Deployment Circuit Breaker* con rollback automático y **0 NAT Gateways** (ahorra ~USD 65/mes). |
-| **API Serverless** | **API Gateway HTTP API + Lambda ARM64** | Endpoints `/api/leaderboard`, `/api/analytics`, `/api/client-error`, `/api/profile` y `/api/recovery-guard` (máx. 1 recuperación/24h/correo). Escalan a cero. |
-| **Datos & LiveOps** | **Amazon DynamoDB (Single-Table + GSI1)** | Modo `PAY_PER_REQUEST` (escala a cero). Almacena perfiles, ranking multi-filtro por modo y clase (`LB#<modo>#<clase>` sin `Scan`), configuración de balanceo en vivo (`CONFIG#GAME`) y guardián de recuperación 24h. |
+| **API Serverless** | **API Gateway HTTP API + Lambda ARM64** | Endpoints `/api/leaderboard`, `/api/analytics`, `/api/client-error`, `/api/profile` (JWT), `/api/recovery-guard` (máx. 1 recuperación/24h/correo) y `/api/feedback` (`POST` para reportes de jugadores, `GET` protegido por JWT + Admin). Escalan a cero. |
+| **Datos & LiveOps** | **Amazon DynamoDB (Single-Table + GSI1)** | Modo `PAY_PER_REQUEST` (escala a cero). Almacena perfiles, ranking multi-filtro por modo y clase (`LB#<modo>#<clase>` sin `Scan`), configuración de balanceo y reglas de partida en vivo (`CONFIG#GAME`), buzón de bugs/sugerencias (`FEEDBACK#ALL`) y guardián de recuperación 24h. |
 | **Eventos Desacoplados** | **EventBridge + SQS DLQ + Lambda + S3** | El cierre de partida nunca bloquea el tick de juego: `MatchCompleted` se procesa asíncronamente en Lambda, persiste en DynamoDB + archiva JSON en S3 (expiración 30 días) y protege fallos con SQS DLQ. |
 | **CI/CD Contenedores** | **AWS CodeBuild ARM64 + Amazon ECR** | Compilación nativa `linux/arm64` en la nube sin Docker local, con escaneo de imágenes y política de retención de 5 versiones. |
 | **Observabilidad** | **CloudWatch Dashboard + 6 Alarmas + SNS** | Logs estructurados en JSON (servidor + errores del navegador), dashboard operacional y 6 alarmas (CPU ECS, tareas caídas, ALB 5XX, errores Lambda API/Consumer y mensajes en DLQ) enviando alertas reales por correo vía SNS. |
@@ -90,22 +90,23 @@ flowchart LR
   - *Eliminación:* **Fortaleza Central** (Industrial), **Cresta de Hierro** (Desierto rocoso), **Pueblo Hundido** (Aldea otoñal).
   - *Captura de Banderas (A/B/C):* **Valle de Banderas** (Pradera europea), **Colina 73** (Frente invernal nevado), **Paso del Río** (Cruce fluvial con agua 3D).
 - **Modos Flexibles y Comunidad:**
-  - Tamaños **`1v1`, `2v2`, `5v5` y `7v7`** · Duraciones **`BLITZ` (4 min)** y **`GUERRA` (8 min · doble meta)**.
-  - **`Partida Rápida`** (empareja al bando con menos humanos o crea partida aleatoria con bots) y **Sala de Espera previa** (sin auto-equilibrio + links directos `?room=...`).
+  - Tamaños **`1v1`, `2v2`, `5v5` y `7v7`** · 3 Duraciones configurables: **`BLITZ` (Rápido · 1x)**, **`BATALLA` (Normal · 2x)** y **`GUERRA` (Largo · 4x)**.
+  - **`Batalla Rápida`** separada del creador de sala (empareja al bando con menos humanos o crea partida aleatoria con bots) y **Sala de Espera previa** (sin auto-equilibrio + links directos `?room=...`).
   - **Modo Invitado (Demo)** con tope de `12` cupos simultáneos + **Cola de Espera FIFO en vivo**.
-  - **Chat en Lobby y Partida** con anti-spam server-side, **Tabla en vivo (`TAB`)**, **Kill Feed**, **arco direccional de daño**, **Menú de Opciones en partida** y **soporte multi-touch móvil** con pantalla completa horizontal.
-- **LiveOps & Perfil de Usuario:**
-  - **Panel Admin (`Balance Admin`)** para editar estadísticas de los 4 tanques y cohetes en vivo (persistido en DynamoDB) y **Telemetría AWS** restringida a administradores (`ADMIN_EMAILS` configurable en AWS ECS/DynamoDB).
-  - **Mi Perfil integrado:** estadísticas personales, cambio de nombre/correo/contraseña con re-autenticación obligatoria, **2FA TOTP** y customización de retícula y sensibilidad.
+  - **Chat en Lobby y Partida** con anti-spam server-side, **Tabla en vivo (`TAB`)**, **Kill Feed**, **arco direccional de daño**, **dirección intuitiva en reversa**, **Menú de Opciones en partida** y **soporte multi-touch móvil** con pantalla completa horizontal.
+- **LiveOps, Feedback & Perfil de Usuario:**
+  - **Panel Admin (`Balance Admin`)** para editar estadísticas de los 4 tanques, salva de cohetes y **Puntos y Modos** (duración base y metas por tamaño de equipo) en vivo en DynamoDB.
+  - **Herramienta de Bugs y Sugerencias** accesible desde el menú (`POST /api/feedback`) con **Buzón Admin** integrado dentro de **Telemetría AWS** (`GET /api/feedback` protegido por JWT + `ADMIN_EMAILS`).
+  - **Mi Perfil integrado:** estadísticas personales desacopladas de los filtros del ranking (`/api/profile`), cambio de nombre/correo/contraseña con re-autenticación obligatoria, **2FA TOTP**, renovación automática de JWT al reconectar y customización de retícula y sensibilidad.
 
 ---
 
 ## 4. Métricas Reales, Resiliencia y FinOps
 
 ### Telemetría real medida en producción (`us-east-2`)
-- **Partidas completadas en pruebas reales:** `84+` partidas · `1.044+` bajas · `533.728+` daño acumulado · `19.202+` rebotes/bloqueos · `389+` banderas capturadas.
-- **Costo neto real medido (AWS Cost Explorer):** **USD 0.00 netos** (cubierto por Free Tier / créditos; costo operativo estimado en vivo ~**USD 0.0325/hora**).
-- **Control presupuestario:** Presupuesto configurado en **AWS Budgets** con alertas automáticas.
+- **Partidas completadas en pruebas reales:** `94+` partidas · `1.201+` bajas · `615.385+` daño acumulado · `21.135+` rebotes/bloqueos · `479+` banderas capturadas.
+- **Costo real medido en AWS:** **menos de USD 2** acumulados durante todo el desarrollo, pruebas con amigos y despliegues (~**USD 0.0325/hora** / ~USD 0.78/día por el servidor 24/7 en Fargate ARM64 + ALB interno; la capa Serverless escala a cero en Free Tier).
+- **Control presupuestario:** Presupuesto y alertas configurados en **AWS Settings / AWS Budgets**.
 
 ### Pruebas de Caos (*Chaos Testing*) y Hallazgo Real Corregido
 Antes de la entrega ejecutamos pruebas controladas de fallos en producción:
@@ -121,7 +122,7 @@ Antes de la entrega ejecutamos pruebas controladas de fallos en producción:
 protoblitz-aws/
 ├── packages/shared/       # Física 3D de terreno, blindaje, colisiones orientadas, mapas y protocolo WS
 ├── apps/game-server/      # Servidor Node.js/TypeScript autoritativo 20 Hz (Docker ARM64 -> ECS Fargate)
-├── apps/api/              # Lambdas ARM64: HTTP API (leaderboard/analytics/errors/recovery-guard) + MatchConsumer
+├── apps/api/              # Lambdas ARM64: HTTP API (leaderboard/profile/analytics/feedback/errors/recovery-guard) + MatchConsumer
 ├── apps/client/           # Cliente WebGL 3D (React + Vite + Three.js + PBR + Web Audio + Touch)
 ├── infra/                 # AWS CDK (IronGridBuildStack + IronGridAppStack + cdk-nag)
 └── scripts/               # Automatización de build ARM64 en AWS CodeBuild
